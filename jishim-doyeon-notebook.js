@@ -1,6 +1,6 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.5.3
+//@version 1.5.4
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
@@ -403,6 +403,7 @@
   let chatPhotos = [];         // 채팅에서 추출한 삽화 목록
   let pollTimer = null;
   let pollBusy = false;
+  let writeBusy = false;
 
   let curCharIdx = undefined;
   let curChatIdx = undefined;
@@ -497,19 +498,24 @@
   }
 
   async function setCoverPhoto(name, photo) {
-    if (!photo) {
-      await writeNotebookVars({ ['cover_' + name]: '' });
-      toast(name + ' 대표 이미지를 기본으로 되돌렸어요.', 'ok');
-      return;
+    try {
+      if (!photo) {
+        await writeNotebookVars({ ['cover_' + name]: '' });
+        toast(name + ' 대표 이미지를 기본으로 되돌렸어요.', 'ok');
+        return;
+      }
+      const payload = {
+        key: String(photo.key),
+        inlayId: photo.inlayId || '',
+        url: photo.url || '',
+        date: photo.date || '',
+      };
+      await writeNotebookVars({ ['cover_' + name]: JSON.stringify(payload) });
+      toast(name + ' 대표 이미지를 변경했어요! ★', 'ok');
+    } catch (e) {
+      console.warn('[JishimHUD] setCoverPhoto error', e);
+      toast('대표 변경 실패: ' + (e && e.message ? e.message : String(e)), 'err');
     }
-    const payload = {
-      key: photo.key,
-      inlayId: photo.inlayId || '',
-      url: photo.url || '',
-      date: photo.date || '',
-    };
-    await writeNotebookVars({ ['cover_' + name]: JSON.stringify(payload) });
-    toast(name + ' 대표 이미지로 지정했어요! ★', 'ok');
   }
 
   function pinnedPhotosOf(name) {
@@ -824,7 +830,7 @@
   // Data Sync (read/write active chat scriptstate)
   // ===========================================================================
   async function syncData(force = false) {
-    if (unloaded || pollBusy) return;
+    if (unloaded || pollBusy || writeBusy) return;
     pollBusy = true;
     try {
       const ci = await Risuai.getCurrentCharacterIndex();
@@ -885,25 +891,30 @@
     if (curCharIdx === undefined || curChatIdx === undefined) {
       throw new Error('현재 채팅방을 찾을 수 없습니다.');
     }
-    const fresh = await Risuai.getChatFromIndex(curCharIdx, curChatIdx);
-    if (!fresh || typeof fresh !== 'object') throw new Error('채팅 데이터 로드 실패');
-    const nextState = Object.assign({}, fresh.scriptstate && typeof fresh.scriptstate === 'object' ? fresh.scriptstate : {});
-    if (replaceAll) {
-      for (const k of Object.keys(nextState)) {
-        if (isNotebookVarKey(k.replace(/^\$/, ''))) delete nextState[k];
+    writeBusy = true;
+    try {
+      const fresh = await Risuai.getChatFromIndex(curCharIdx, curChatIdx);
+      if (!fresh || typeof fresh !== 'object') throw new Error('채팅 데이터 로드 실패');
+      const nextState = Object.assign({}, fresh.scriptstate && typeof fresh.scriptstate === 'object' ? fresh.scriptstate : {});
+      if (replaceAll) {
+        for (const k of Object.keys(nextState)) {
+          if (isNotebookVarKey(k.replace(/^\$/, ''))) delete nextState[k];
+        }
       }
+      for (const [k, v] of Object.entries(updates)) {
+        const clean = k.replace(/^\$/, '');
+        if (!isNotebookVarKey(clean)) continue;
+        setVarObj(nextState, clean, v);
+      }
+      fresh.scriptstate = nextState;
+      await Risuai.setChatToIndex(curCharIdx, curChatIdx, fresh);
+      scriptVars = Object.assign({}, nextState);
+      lastMsgHash = '';
+      await renderHud();
+      if (visible) await renderModalContent();
+    } finally {
+      writeBusy = false;
     }
-    for (const [k, v] of Object.entries(updates)) {
-      const clean = k.replace(/^\$/, '');
-      if (!isNotebookVarKey(clean)) continue;
-      setVarObj(nextState, clean, v);
-    }
-    fresh.scriptstate = nextState;
-    await Risuai.setChatToIndex(curCharIdx, curChatIdx, fresh);
-    scriptVars = Object.assign({}, nextState);
-    lastMsgHash = '';
-    await renderHud();
-    if (visible) await renderModalContent();
   }
 
   // ===========================================================================
@@ -2332,14 +2343,31 @@
 
     if (detailSnapChar !== r.name) { detailSnapChar = r.name; detailSnapMode = false; }
 
-    const galleryItems = [{ type: 'base', key: '__base__', asset: r.asset, isCover: !cov }];
-    if (cov) {
-      galleryItems.push({ type: 'cover', key: cov.key, url: cov.url || '', inlayId: cov.inlayId || '', date: cov.date || '', isCover: true });
-    }
+    // Keep gallery card order fixed (never reorder/jump when switching cover!)
+    const covKey = cov ? String(cov.key) : '';
+    const galleryItems = [{ type: 'base', key: '__base__', asset: r.asset, isCover: !covKey }];
+    let covFoundInSnaps = false;
     for (const s of snaps) {
-      if (!cov || s.key !== cov.key) {
-        galleryItems.push({ type: 'snap', key: s.key, url: s.url || '', inlayId: s.inlayId || '', date: s.date || '', isCover: false });
-      }
+      const isCov = covKey && String(s.key) === covKey;
+      if (isCov) covFoundInSnaps = true;
+      galleryItems.push({
+        type: 'snap',
+        key: s.key,
+        url: s.url || '',
+        inlayId: s.inlayId || '',
+        date: s.date || '',
+        isCover: Boolean(isCov),
+      });
+    }
+    if (covKey && !covFoundInSnaps) {
+      galleryItems.push({
+        type: 'cover',
+        key: cov.key,
+        url: cov.url || '',
+        inlayId: cov.inlayId || '',
+        date: cov.date || '',
+        isCover: true,
+      });
     }
 
     const backSpread = findSpreadForChar(r.name);
@@ -2483,12 +2511,14 @@
       btn.addEventListener('click', async () => {
         const it = galleryItems[Number(btn.getAttribute('data-sg-cover'))];
         if (!it || it.type === 'base') return;
-        await setCoverPhoto(r.name, it);
+        btn.disabled = true;
+        try { await setCoverPhoto(r.name, it); } finally { btn.disabled = false; }
       });
     });
     book.querySelectorAll('[data-sg-reset]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        await setCoverPhoto(r.name, null);
+        btn.disabled = true;
+        try { await setCoverPhoto(r.name, null); } finally { btn.disabled = false; }
       });
     });
     book.querySelectorAll('[data-sg-unpin]').forEach((btn) => {
