@@ -1,17 +1,17 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.5.1
+//@version 1.5.2
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
 /*
- * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.0 · PocketRisu Plugin API v3.0)
+ * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.2 · PocketRisu Plugin API v3.0)
  * - 투명 누끼 닫힌 가죽 수첩 커버(184×304, 레드닷 제거 · 드래그 이동)
  * - 커버 클릭 → 현장 모니터 카드 펼침 / 접기(—) → 다시 가죽 수첩 커버로 복귀
- * - 상세 수사 기록(도시에)에 직관적인 ↩ 목록으로 버튼 + 현장 스냅샷(B안) 핀 갤러리
- * - 채팅 삽화(Comfy/NAI/inlay) 자동 수집 현장 사진 앨범 탭(A안) + 클릭 확대 라이트박스
+ * - 상세 도시에: 대표 이미지 클릭으로 스냅샷 넘기기 + ★ 대표로 지정(기본 복귀/백업 포함)
+ * - 현장 사진 앨범: 자동 추천 원클릭 칩 + 이름/초성 검색 다중 꽂기 팝오버 + 기존 드롭박스 유지
  * - 3D 책장/책갈피 플립 애니메이션 + 하단 ◀/▶ & ←/→ 키 네비게이션
- * - 원클릭 백업(.json) / 복원 지원 (인물 스냅샷 매핑 포함)
+ * - 원클릭 백업(.json) / 복원 지원 (인물 스냅샷·대표이미지 매핑 포함)
  */
 
 (async () => {
@@ -389,10 +389,14 @@
   let visible = false;
   let activeSpread = 'overview';
   let detailCharName = null;   // 인물 상세 도시에 열림 시 이름
+  let detailSlideChar = null;  // 슬라이드 인덱스 소유 인물
+  let detailSlideIdx = 0;      // 왼쪽 대표 이미지 카드 슬라이드 번호
   let lastFlipDir = null;      // 'next' | 'prev' | 'open' | null
   let editingChar = null;
   let editingGlobal = false;
   let photoPage = 0;           // 현장 사진 탭 페이지 (8장씩)
+  let pinPopoverPhoto = null;  // 검색/초성 팝오버 대상 사진 객체
+  let pinPopoverQuery = '';    // 팝오버 검색어
   let lightboxUrl = '';        // 확대 보기 이미지 URL
   let chatPhotos = [];         // 채팅에서 추출한 삽화 목록
   let pollTimer = null;
@@ -432,8 +436,78 @@
       k.startsWith('memo_') ||
       k.startsWith('ability_') ||
       k.startsWith('status_') ||
-      k.startsWith('photos_')
+      k.startsWith('photos_') ||
+      k.startsWith('cover_')
     );
+  }
+
+  const CHO_LIST = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+  function getChoseong(str) {
+    let out = '';
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code >= 0xAC00 && code <= 0xD7A3) {
+        out += CHO_LIST[Math.floor((code - 0xAC00) / 588)] || '';
+      } else {
+        out += s[i];
+      }
+    }
+    return out;
+  }
+
+  function matchesCharQuery(r, qRaw) {
+    const q = String(qRaw || '').trim().toLowerCase();
+    if (!q) return true;
+    const nm = String(r.name || '').toLowerCase();
+    const sec = String(r.section || '').toLowerCase();
+    const num = String(r.num || '').toLowerCase();
+    if (nm.includes(q) || sec.includes(q) || num.includes(q)) return true;
+    const cho = getChoseong(r.name);
+    if (cho.includes(q)) return true;
+    return false;
+  }
+
+  function suggestCharsForMsg(rawText, prevText) {
+    const cur = String(rawText || '');
+    const prv = String(prevText || '');
+    const scored = [];
+    for (const r of ROSTER) {
+      const nm = r.name;
+      if (!nm) continue;
+      let score = 0;
+      const cIdx = cur.indexOf(nm);
+      if (cIdx !== -1) score += 10 + Math.min(5, cur.split(nm).length - 1);
+      if (score === 0 && prv.indexOf(nm) !== -1) score += 3;
+      if (score > 0) scored.push({ name: nm, score, pos: cIdx !== -1 ? cIdx : 99999 });
+    }
+    scored.sort((a, b) => b.score - a.score || a.pos - b.pos);
+    return scored.slice(0, 3).map((x) => x.name);
+  }
+
+  function coverPhotoOf(name) {
+    const raw = varOf('cover_' + name);
+    if (!raw) return null;
+    try {
+      const obj = JSON.parse(raw);
+      return obj && obj.key ? obj : null;
+    } catch { return null; }
+  }
+
+  async function setCoverPhoto(name, photo) {
+    if (!photo) {
+      await writeNotebookVars({ ['cover_' + name]: '' });
+      toast(name + ' 대표 이미지를 기본으로 되돌렸어요.', 'ok');
+      return;
+    }
+    const payload = {
+      key: photo.key,
+      inlayId: photo.inlayId || '',
+      url: photo.url || '',
+      date: photo.date || '',
+    };
+    await writeNotebookVars({ ['cover_' + name]: JSON.stringify(payload) });
+    toast(name + ' 대표 이미지로 지정했어요! ★', 'ok');
   }
 
   function pinnedPhotosOf(name) {
@@ -471,7 +545,10 @@
 
   async function unpinPhotoFromChar(name, photoKey) {
     const list = pinnedPhotosOf(name).filter((x) => x.key !== photoKey);
-    await writeNotebookVars({ ['photos_' + name]: list.length ? JSON.stringify(list) : '' });
+    const patch = { ['photos_' + name]: list.length ? JSON.stringify(list) : '' };
+    const cov = coverPhotoOf(name);
+    if (cov && cov.key === photoKey) patch['cover_' + name] = '';
+    await writeNotebookVars(patch);
     toast(name + ' 스냅샷을 뗐어요.', 'ok');
   }
 
@@ -483,8 +560,10 @@
       const m = chat.message[i];
       if (!m || !m.data) continue;
       const raw = String(m.data);
+      const prevRaw = (i > 0 && chat.message[i - 1] && chat.message[i - 1].data) ? String(chat.message[i - 1].data) : '';
       const dm = raw.match(/(20\d{2}년\s*\d{1,2}월\s*\d{1,2}일)/) || raw.match(/(20\d{2}-\d{2}-\d{2})/);
       const date = dm ? dm[1] : '';
+      const suggested = suggestCharsForMsg(raw, prevRaw);
 
       const inlays = [...raw.matchAll(/\{\{inlay(?:ed)?::([^}|]+)(?:\|[^}]*)?\}\}/gi)].map((x) => x[1].trim());
       const imgs = [...raw.matchAll(/<img[^>]+src=["']([^"']+)["'][^>]*>/gi)]
@@ -498,7 +577,7 @@
         const key = inlayId ? ('inlay:' + inlayId) : url;
         if (!key || seen.has(key)) continue;
         seen.add(key);
-        out.push({ key, inlayId, url, date, msgIdx: i + 1 });
+        out.push({ key, inlayId, url, date, msgIdx: i + 1, suggested });
       }
     }
     return out;
@@ -1658,7 +1737,7 @@
         box-shadow: 0 2px 7px rgba(0,0,0,0.12);
       }
       .dn-pthumb {
-        width: 100%; height: 142px; border-radius: 3px; overflow: hidden;
+        width: 100%; height: 124px; border-radius: 3px; overflow: hidden;
         background: #231c18; position: relative; cursor: zoom-in;
         display: flex; align-items: center; justify-content: center;
         color: #aa9675; font-size: 10px;
@@ -1669,11 +1748,28 @@
       .dn-pmeta {
         font-size: 9.5px; color: #6d5540; display: flex; justify-content: space-between; font-weight: 700;
       }
+      .dn-psug-row {
+        display: flex; gap: 3px; align-items: center; flex-wrap: nowrap; overflow: hidden;
+      }
+      .dn-psug-chip {
+        border: 1px solid rgba(110,82,50,0.38); background: #f4e8d2; color: #4a2e1f;
+        border-radius: 999px; font-size: 9.5px; font-weight: 700; padding: 1px 6px;
+        cursor: pointer; white-space: nowrap; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis;
+      }
+      .dn-psug-chip:hover { background: #e8d2ad; }
+      .dn-psug-chip.on { background: #7f2929; color: #fff6ea; border-color: #6b1d1d; }
+      .dn-psug-plus {
+        margin-left: auto; flex: none; width: 19px; height: 19px; border-radius: 50%;
+        border: 1px solid rgba(110,82,50,0.45); background: #fffdf7; color: #4a2e1f;
+        font-size: 12px; font-weight: 800; line-height: 1; cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center; padding: 0;
+      }
+      .dn-psug-plus:hover { background: #e8d2ad; }
       .dn-ppin-row {
         display: flex; gap: 3px; align-items: center;
       }
       .dn-pselect {
-        flex: 1; min-width: 0; font-size: 10px; padding: 2px 3px;
+        flex: 1; min-width: 0; font-size: 9.5px; padding: 2px 3px;
         border-radius: 4px; border: 1px solid rgba(110,82,50,0.35); background: #fffdf7; color: #2b2119;
       }
       .dn-pbadges {
@@ -1685,6 +1781,76 @@
       }
       .dn-pbadge button {
         border: none; background: transparent; color: #9c2b2b; cursor: pointer; padding: 0; font-size: 10px; line-height: 1;
+      }
+      .dn-evid-frame.can-flip { cursor: pointer; }
+      .dn-evid-frame.can-flip img { transition: opacity 0.16s ease, transform 0.2s ease; }
+      .dn-slide-badge {
+        position: absolute; top: 8px; left: 8px; z-index: 4;
+        background: rgba(18,12,10,0.74); color: #f7ead1;
+        font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+        border: 1px solid rgba(214,180,122,0.45); pointer-events: none;
+      }
+      .dn-slide-zoom {
+        position: absolute; top: 8px; right: 8px; z-index: 4;
+        width: 26px; height: 26px; border-radius: 50%;
+        background: rgba(18,12,10,0.72); color: #fff6e6;
+        border: 1px solid rgba(214,180,122,0.45); cursor: zoom-in;
+        font-size: 12px; display: flex; align-items: center; justify-content: center; padding: 0;
+      }
+      .dn-slide-zoom:hover { background: rgba(127,41,41,0.9); }
+      .dn-slide-dots {
+        position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); z-index: 4;
+        display: flex; gap: 5px; padding: 3px 8px; border-radius: 999px;
+        background: rgba(18,12,10,0.58);
+      }
+      .dn-slide-dot {
+        width: 7px; height: 7px; border-radius: 50%; border: none; padding: 0;
+        background: rgba(255,244,226,0.42); cursor: pointer;
+      }
+      .dn-slide-dot.on { background: #f2c97d; transform: scale(1.2); }
+      .dn-pol-star {
+        position: absolute; top: 5px; left: 5px;
+        background: rgba(127,41,41,0.88); color: #ffe4a3;
+        font-size: 9.5px; font-weight: 900; padding: 1px 5px; border-radius: 3px;
+      }
+      .dn-slide-actions {
+        margin-top: 6px; display: flex; gap: 5px; align-items: center; flex-wrap: wrap;
+      }
+      .dn-slide-actions .dn-mini-btn.star-btn {
+        background: #7f2929; color: #fff5e2; border-color: #6b1d1d;
+      }
+      .dn-slide-actions .dn-mini-btn.star-btn:hover { background: #9b3535; }
+      .dn-pin-pop-bg {
+        position: fixed; inset: 0; z-index: 9998; background: rgba(8,5,4,0.58);
+        display: flex; align-items: center; justify-content: center; padding: 16px;
+      }
+      .dn-pin-pop {
+        width: min(440px, 92vw); max-height: 76vh; display: flex; flex-direction: column;
+        background: #fbf5e9; border: 1.5px solid #8a6c45; border-radius: 10px;
+        box-shadow: 0 22px 50px rgba(0,0,0,0.62); overflow: hidden; color: #2b2119;
+      }
+      .dn-pin-pop-hd {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 9px 12px; background: #2d1f18; color: #f6ead4; font-size: 12px; font-weight: 800;
+      }
+      .dn-pin-pop-body {
+        padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto;
+      }
+      .dn-pin-search {
+        width: 100%; padding: 6px 9px; border-radius: 5px;
+        border: 1px solid rgba(110,82,50,0.45); background: #fffdf8; font-size: 12px; color: #221711;
+      }
+      .dn-pin-chip-grid {
+        display: flex; flex-wrap: wrap; gap: 5px;
+      }
+      .dn-pin-chip {
+        border: 1px solid rgba(110,82,50,0.35); background: #f2e5ce; color: #36241a;
+        border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
+      }
+      .dn-pin-chip:hover { background: #e6d1ad; }
+      .dn-pin-chip.on { background: #7f2929; color: #fff6ea; border-color: #6b1d1d; }
+      .dn-pin-sec-lbl {
+        font-size: 10px; font-weight: 800; color: #7a5c3d; margin-bottom: 2px;
       }
       .dn-snap-strip {
         display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
@@ -1967,11 +2133,16 @@
     const dead = isDead(r.name);
     const ability = varOf('ability_' + r.name);
     const memo = varOf('memo_' + r.name);
+    const cov = coverPhotoOf(r.name);
+    const imgHtml = cov
+      ? `<img data-purl="${esc(cov.url || '')}" data-inlay="${esc(cov.inlayId || '')}" alt="${esc(r.name)}" style="display:none;" />`
+      : `<img data-asset="${esc(r.asset)}" alt="${esc(r.name)}" style="display:none;" />`;
     return `
       <div class="dn-card ${dead ? 'dead' : ''}" data-open-dossier="${esc(r.name)}">
         <div class="dn-photo">
-          <img data-asset="${esc(r.asset)}" alt="${esc(r.name)}" style="display:none;" />
-          <span class="dn-fb">${esc(r.name.slice(0, 1))}</span>
+          ${imgHtml}
+          <span class="dn-fb dn-pfb">${esc(r.name.slice(0, 1))}</span>
+          ${cov ? '<span class="dn-pol-star" title="사용자 지정 대표 이미지">★</span>' : ''}
           ${dead ? '<div class="dn-stamp">ELIMINATED · 사망</div>' : ''}
           <span class="dn-pol-no">${esc(r.num)}</span>
         </div>
@@ -2001,11 +2172,39 @@
     const memo = varOf('memo_' + r.name);
     const memoLines = splitLines(memo);
     const snaps = pinnedPhotosOf(r.name);
+    const cov = coverPhotoOf(r.name);
+
+    const slides = [];
+    if (cov) {
+      slides.push({ type: 'cover', key: cov.key, url: cov.url || '', inlayId: cov.inlayId || '', date: cov.date || '' });
+      slides.push({ type: 'base', asset: r.asset });
+      for (const s of snaps) {
+        if (s.key !== cov.key) slides.push({ type: 'snap', key: s.key, url: s.url || '', inlayId: s.inlayId || '', date: s.date || '' });
+      }
+    } else {
+      slides.push({ type: 'base', asset: r.asset });
+      for (const s of snaps) {
+        slides.push({ type: 'snap', key: s.key, url: s.url || '', inlayId: s.inlayId || '', date: s.date || '' });
+      }
+    }
+    if (detailSlideChar !== r.name) { detailSlideChar = r.name; detailSlideIdx = 0; }
+    if (detailSlideIdx >= slides.length) detailSlideIdx = 0;
+    if (detailSlideIdx < 0) detailSlideIdx = 0;
+    const curSlide = slides[detailSlideIdx];
+    const isPinnedCur = curSlide.key ? snaps.some((s) => s.key === curSlide.key) : false;
+
     const backSpread = findSpreadForChar(r.name);
     const backLabel = (SECTION_SPREADS.find((s) => s.key === backSpread) || {}).label || '목록';
     const goBack = () => {
-      lastFlipDir = 'prev'; detailCharName = null; editingChar = null; activeSpread = backSpread; renderModalContent();
+      lastFlipDir = 'prev'; detailCharName = null; detailSlideChar = null; detailSlideIdx = 0; editingChar = null; activeSpread = backSpread; renderModalContent();
     };
+
+    const slideImgHtml = curSlide.type === 'base'
+      ? `<img data-asset="${esc(curSlide.asset)}" alt="${esc(r.name)}" style="display:none;" />`
+      : `<img data-purl="${esc(curSlide.url || '')}" data-inlay="${esc(curSlide.inlayId || '')}" alt="${esc(r.name)} 스냅샷" style="display:none;" />`;
+    const badgeText = curSlide.type === 'cover'
+      ? `★ 대표 · ${detailSlideIdx + 1}/${slides.length}`
+      : (curSlide.type === 'snap' ? `스냅샷 · ${detailSlideIdx + 1}/${slides.length}` : `기본 · ${detailSlideIdx + 1}/${slides.length}`);
 
     book.innerHTML = `
       <div class="dn-page">
@@ -2016,12 +2215,24 @@
           </span>
           <span class="dn-badge ${dead ? 'dead' : 'live'}">${dead ? '사망 확인' : '추적 중'}</span>
         </div>
-        <div class="dn-evid-frame ${dead ? 'dead' : ''}" style="height:375px;">
-          <img data-asset="${esc(r.asset)}" alt="${esc(r.name)}" style="display:none;" />
-          <span class="dn-fb">${esc(r.name.slice(0, 1))}</span>
+        <div class="dn-evid-frame ${dead ? 'dead' : ''} ${slides.length > 1 ? 'can-flip' : ''}" id="dn-evid-flip" style="height:375px;" title="${slides.length > 1 ? '클릭하여 다음 사진 보기' : '우측 상단 🔍 버튼으로 확대'}">
+          ${slideImgHtml}
+          <span class="dn-fb dn-pfb">${esc(r.name.slice(0, 1))}</span>
+          ${slides.length > 1 ? `<span class="dn-slide-badge">${badgeText}</span>` : (curSlide.type === 'cover' ? '<span class="dn-slide-badge">★ 대표</span>' : '')}
+          <button class="dn-slide-zoom" id="dn-evid-zoom" title="사진 확대">🔍</button>
+          ${slides.length > 1 ? `<div class="dn-slide-dots">${slides.map((_, di) => `<button class="dn-slide-dot ${di === detailSlideIdx ? 'on' : ''}" data-sdot="${di}" title="${di + 1}번째 사진"></button>`).join('')}</div>` : ''}
           ${dead ? '<div class="dn-stamp">ELIMINATED · 사망 확인</div>' : ''}
         </div>
-        <div style="margin-top:9px;display:flex;justify-content:space-between;align-items:center;">
+        ${curSlide.type !== 'base' ? `
+          <div class="dn-slide-actions">
+            ${curSlide.type === 'cover'
+              ? '<button class="dn-mini-btn" id="dn-reset-cover">↩ 기본 대표로 복귀</button>'
+              : '<button class="dn-mini-btn star-btn" id="dn-set-cover">★ 대표로 지정</button>'}
+            ${isPinnedCur ? '<button class="dn-mini-btn" id="dn-cur-unpin">✕ 스냅샷 해제</button>' : ''}
+            ${curSlide.date ? `<span style="margin-left:auto;font-size:10px;color:#7d6b57;">${esc(curSlide.date)}</span>` : ''}
+          </div>
+        ` : ''}
+        <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;">
           <div>
             <div style="font-size:13.5px;font-weight:800;color:#2b1e15;">${esc(r.name)}</div>
             <div style="font-size:10.5px;color:#6d5540;">${esc(r.section)}</div>
@@ -2042,7 +2253,7 @@
           <div class="dn-note-title">신도연 코멘트</div>
           <div>${esc(r.comment || '작성된 초기 코멘트가 없습니다.')}</div>
         </div>
-        <div class="dn-note" style="flex:1;overflow-y:auto;">
+        <div class="dn-note" style="flex:1;overflow-y:auto;margin-bottom:0;">
           <div class="dn-note-title">
             <span>추가 수사 기록 (memo_${esc(r.name)})</span>
             <button class="dn-mini-btn" id="dn-d-edit">${editingChar === r.name ? '닫기' : '편집'}</button>
@@ -2059,30 +2270,57 @@
             ? `<div class="dn-timeline">${memoLines.map(formatNoteLineHtml).join('')}</div>`
             : '<div style="color:#7d6b57;font-size:11px;">아직 추가 기록이 없습니다. 보조모델이 자동으로 기록하거나 우측 상단 <b>편집</b> 버튼으로 직접 적을 수 있어요.</div>')}
         </div>
-        ${snaps.length ? `
-          <div class="dn-note" style="margin-bottom:0;">
-            <div class="dn-note-title"><span>현장 스냅샷 (${snaps.length}장)</span><span style="font-weight:600;color:#7d6b57;font-size:9.5px;">클릭 확대</span></div>
-            <div class="dn-snap-strip">
-              ${snaps.map((p) => `
-                <div class="dn-snap-item" data-zoom="1">
-                  <img data-purl="${esc(p.url || '')}" data-inlay="${esc(p.inlayId || '')}" alt="스냅샷" style="display:none;" />
-                  <span class="dn-pfb" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#aa9675;font-size:9px;">로딩</span>
-                  <button class="dn-snap-del" data-unpin="${esc(p.key)}" title="스냅샷 해제">✕</button>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-        ` : ''}
       </div>
     `;
 
     document.getElementById('dn-d-back-top').addEventListener('click', goBack);
-    book.querySelectorAll('[data-unpin]').forEach((btn) => {
-      btn.addEventListener('click', async (e) => {
+    const flipBox = document.getElementById('dn-evid-flip');
+    if (flipBox && slides.length > 1) {
+      flipBox.addEventListener('click', (e) => {
+        if (e.target && e.target.closest && (e.target.closest('.dn-slide-zoom') || e.target.closest('.dn-slide-dot'))) return;
+        detailSlideIdx = (detailSlideIdx + 1) % slides.length;
+        renderModalContent();
+      });
+    }
+    book.querySelectorAll('[data-sdot]').forEach((dot) => {
+      dot.addEventListener('click', (e) => {
         e.stopPropagation();
-        await unpinPhotoFromChar(r.name, btn.getAttribute('data-unpin'));
+        detailSlideIdx = Number(dot.getAttribute('data-sdot')) || 0;
+        renderModalContent();
       });
     });
+    const zoomBtn = document.getElementById('dn-evid-zoom');
+    if (zoomBtn) {
+      zoomBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const img = flipBox && flipBox.querySelector('img');
+        if (!img || !img.src) return;
+        const lb = document.getElementById('dn-lightbox');
+        const li = document.getElementById('dn-lightbox-img');
+        if (lb && li) { lightboxUrl = img.src; li.src = img.src; lb.classList.add('show'); }
+      });
+    }
+    const setCovBtn = document.getElementById('dn-set-cover');
+    if (setCovBtn) {
+      setCovBtn.addEventListener('click', async () => {
+        detailSlideIdx = 0;
+        await setCoverPhoto(r.name, curSlide);
+      });
+    }
+    const resetCovBtn = document.getElementById('dn-reset-cover');
+    if (resetCovBtn) {
+      resetCovBtn.addEventListener('click', async () => {
+        detailSlideIdx = 0;
+        await setCoverPhoto(r.name, null);
+      });
+    }
+    const curUnpinBtn = document.getElementById('dn-cur-unpin');
+    if (curUnpinBtn && curSlide.key) {
+      curUnpinBtn.addEventListener('click', async () => {
+        detailSlideIdx = 0;
+        await unpinPhotoFromChar(r.name, curSlide.key);
+      });
+    }
     document.getElementById('dn-d-toggle-dead').addEventListener('click', async () => {
       const nextDead = !isDead(r.name);
       await writeNotebookVars({ ['status_' + r.name]: nextDead ? 'dead' : 'alive' });
@@ -2273,6 +2511,7 @@
       const optsHtml = ROSTER.map((r) => `<option value="${esc(r.name)}">${esc(r.num)} ${esc(r.name)}</option>`).join('');
       const cardHtml = (p, localIdx) => {
         const owners = pinnedOwnersOf(p.key);
+        const sugs = (p.suggested || []).slice(0, 2);
         return `
           <div class="dn-pcard">
             <div class="dn-pthumb" data-zoom="1">
@@ -2280,6 +2519,14 @@
               <span class="dn-pfb">사진 로딩…</span>
             </div>
             <div class="dn-pmeta"><span>#${p.msgIdx}</span><span>${esc(p.date || '날짜 없음')}</span></div>
+            <div class="dn-psug-row">
+              ${sugs.map((nm) => {
+                const pinned = owners.includes(nm);
+                return `<button class="dn-psug-chip ${pinned ? 'on' : ''}" data-sug-idx="${localIdx}" data-sug-name="${esc(nm)}" title="${pinned ? '클릭 시 해제' : '원클릭 꽂기'}">${pinned ? '✓ ' : '+ '}${esc(nm)}</button>`;
+              }).join('')}
+              ${!sugs.length ? '<span style="font-size:9px;color:#8c7a66;">인물 검색</span>' : ''}
+              <button class="dn-psug-plus" data-pop-idx="${localIdx}" title="이름/초성 검색으로 여러 명 꽂기">+</button>
+            </div>
             <div class="dn-ppin-row">
               <select class="dn-pselect" id="dn-psel-${localIdx}">${optsHtml}</select>
               <button class="dn-mini-btn" data-pin-idx="${localIdx}">꽂기</button>
@@ -2287,6 +2534,71 @@
             ${owners.length ? `<div class="dn-pbadges">${owners.map((ow) => `<span class="dn-pbadge">📌 ${esc(ow)}<button data-unpin-owner="${esc(ow)}" data-unpin-key="${esc(p.key)}">✕</button></span>`).join('')}</div>` : ''}
           </div>
         `;
+      };
+
+      const renderPinPopover = () => {
+        const old = document.getElementById('dn-pin-pop-bg');
+        if (old) old.remove();
+        if (!pinPopoverPhoto) return;
+        const p = pinPopoverPhoto;
+        const owners = pinnedOwnersOf(p.key);
+        const sugs = p.suggested || [];
+        const matched = ROSTER.filter((r) => matchesCharQuery(r, pinPopoverQuery));
+        const bg = document.createElement('div');
+        bg.className = 'dn-pin-pop-bg';
+        bg.id = 'dn-pin-pop-bg';
+        bg.innerHTML = `
+          <div class="dn-pin-pop">
+            <div class="dn-pin-pop-hd">
+              <span>인물 검색 · 다중 꽂기 (#${p.msgIdx})</span>
+              <button class="dn-mini-btn" id="dn-pop-close" style="background:#5a3a2e;color:#fff;border-color:#946d58;">닫기 ✕</button>
+            </div>
+            <div class="dn-pin-pop-body">
+              <input class="dn-pin-search" id="dn-pop-search" type="text" value="${esc(pinPopoverQuery)}" placeholder="이름, 초성(ㅅㅁ), 번호(01)로 빠르게 검색…" />
+              ${sugs.length ? `
+                <div>
+                  <div class="dn-pin-sec-lbl">본문·직전 턴 등장 추천</div>
+                  <div class="dn-pin-chip-grid">
+                    ${sugs.map((nm) => {
+                      const on = owners.includes(nm);
+                      return `<button class="dn-pin-chip ${on ? 'on' : ''}" data-pop-toggle="${esc(nm)}">${on ? '✓ ' : '+ '}${esc(nm)}</button>`;
+                    }).join('')}
+                  </div>
+                </div>
+              ` : ''}
+              <div>
+                <div class="dn-pin-sec-lbl">전체 인물 (${matched.length}명)</div>
+                <div class="dn-pin-chip-grid">
+                  ${matched.length
+                    ? matched.map((r) => {
+                        const on = owners.includes(r.name);
+                        return `<button class="dn-pin-chip ${on ? 'on' : ''}" data-pop-toggle="${esc(r.name)}">${on ? '✓ ' : ''}${esc(r.num)} ${esc(r.name)}</button>`;
+                      }).join('')
+                    : '<span style="font-size:11px;color:#7d6b57;">일치하는 인물이 없어요.</span>'}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(bg);
+        bg.addEventListener('click', (e) => { if (e.target === bg) { pinPopoverPhoto = null; renderPinPopover(); } });
+        document.getElementById('dn-pop-close').addEventListener('click', () => { pinPopoverPhoto = null; renderPinPopover(); });
+        const inp = document.getElementById('dn-pop-search');
+        if (inp) {
+          inp.focus();
+          const len = inp.value.length;
+          try { inp.setSelectionRange(len, len); } catch { /* ignore */ }
+          inp.addEventListener('input', () => { pinPopoverQuery = inp.value; renderPinPopover(); });
+        }
+        bg.querySelectorAll('[data-pop-toggle]').forEach((cb) => {
+          cb.addEventListener('click', async () => {
+            const nm = cb.getAttribute('data-pop-toggle');
+            const already = pinnedOwnersOf(p.key).includes(nm);
+            if (already) await unpinPhotoFromChar(nm, p.key);
+            else await pinPhotoToChar(nm, p);
+            renderPinPopover();
+          });
+        });
       };
 
       book.innerHTML = `
@@ -2315,6 +2627,24 @@
       if (pp) pp.addEventListener('click', () => { if (photoPage > 0) { photoPage--; renderModalContent(); } });
       const pn = document.getElementById('dn-ph-next');
       if (pn) pn.addEventListener('click', () => { if (photoPage < totalPages - 1) { photoPage++; renderModalContent(); } });
+      book.querySelectorAll('[data-sug-idx]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const i = Number(btn.getAttribute('data-sug-idx'));
+          const nm = btn.getAttribute('data-sug-name');
+          if (!slice[i] || !nm) return;
+          if (pinnedOwnersOf(slice[i].key).includes(nm)) await unpinPhotoFromChar(nm, slice[i].key);
+          else await pinPhotoToChar(nm, slice[i]);
+        });
+      });
+      book.querySelectorAll('[data-pop-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.getAttribute('data-pop-idx'));
+          if (!slice[i]) return;
+          pinPopoverPhoto = slice[i];
+          pinPopoverQuery = '';
+          renderPinPopover();
+        });
+      });
       book.querySelectorAll('[data-pin-idx]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const i = Number(btn.getAttribute('data-pin-idx'));
@@ -2331,6 +2661,7 @@
 
       setSpreadFooter();
       applyFlipAnim(book);
+      renderPinPopover();
       await hydrateImages(book);
       return;
     }
@@ -2386,6 +2717,9 @@
     visible = false;
     editingChar = null;
     editingGlobal = false;
+    pinPopoverPhoto = null;
+    const oldPop = document.getElementById('dn-pin-pop-bg');
+    if (oldPop) oldPop.remove();
     try { await Risuai.hideContainer(); } catch (e) { console.warn('[JishimHUD] hideContainer', e); }
   }
 
@@ -2394,6 +2728,8 @@
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     const typing = tag === 'textarea' || tag === 'input';
     if (e.key === 'Escape') {
+      const pop = document.getElementById('dn-pin-pop-bg');
+      if (pop) { pinPopoverPhoto = null; pop.remove(); return; }
       const lb = document.getElementById('dn-lightbox');
       if (lb && lb.classList.contains('show')) { lightboxUrl = ''; lb.classList.remove('show'); return; }
       if (detailCharName) { lastFlipDir = 'prev'; detailCharName = null; editingChar = null; renderModalContent(); }
