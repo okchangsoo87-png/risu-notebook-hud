@@ -1,6 +1,6 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.5.0
+//@version 1.5.1
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
@@ -489,7 +489,7 @@
       const inlays = [...raw.matchAll(/\{\{inlay(?:ed)?::([^}|]+)(?:\|[^}]*)?\}\}/gi)].map((x) => x[1].trim());
       const imgs = [...raw.matchAll(/<img[^>]+src=["']([^"']+)["'][^>]*>/gi)]
         .map((x) => x[1].trim())
-        .filter((u) => /^https?:|^data:image//i.test(u));
+        .filter((u) => new RegExp('^https?:|^data:image/', 'i').test(u));
 
       const count = Math.max(inlays.length, imgs.length);
       for (let j = 0; j < count; j++) {
