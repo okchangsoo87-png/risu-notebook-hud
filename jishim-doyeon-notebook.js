@@ -1,16 +1,16 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.5.4
+//@version 1.5.5
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
 /*
- * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.3 · PocketRisu Plugin API v3.0)
- * - 투명 누끼 닫힌 가죽 수첩 커버(184×304, 레드닷 제거 · 드래그 이동)
+ * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.5 · PocketRisu Plugin API v3.0)
+ * - 현장 사진 카드에서 자동/최근 추천 칩 줄 제거 → [#01 한소미 ▾][꽂기][+] 한 줄 압축 + 큰 썸네일
+ * - 수첩 좌우 끝 클릭으로 페이지/사진 페이지 넘기기 (‹ / ›)
+ * - 번쩍임/재로딩 제거: 캐시된 이미지 즉시 표시 + 핀·해제·대표·사망 부분 DOM 업데이트 + writeBusy 락
  * - 상단 통합 인물 검색(이름/번호/초성) ↔ 현장 사진 필터 & 도시에 바로 이동 연동
- * - 상세 도시에: 대표 이미지 1회 클릭 시 스냅샷 전체 나열(클릭 확대 + ★ 대표 설정 + 해제)
- * - 현장 사진 앨범: 오작동 텍스트 추측 제거 → 최근 꽂은 인물 원클릭 칩 + 검색 팝오버 + 드롭박스 유지
- * - 3D 책장/책갈피 플립 애니메이션 + 하단 ◀/▶ & ←/→ 키 네비게이션 + .json 백업/복원
+ * - 상세 도시에: 대표 이미지 1회 클릭 → 스냅샷 전체 그리드(순서 고정 · 클릭 확대 · ★ 대표 설정 · 해제)
  */
 
 (async () => {
@@ -497,10 +497,10 @@
     } catch { return null; }
   }
 
-  async function setCoverPhoto(name, photo) {
+  async function setCoverPhoto(name, photo, skipRender = false) {
     try {
       if (!photo) {
-        await writeNotebookVars({ ['cover_' + name]: '' });
+        await writeNotebookVars({ ['cover_' + name]: '' }, false, skipRender);
         toast(name + ' 대표 이미지를 기본으로 되돌렸어요.', 'ok');
         return;
       }
@@ -510,11 +510,12 @@
         url: photo.url || '',
         date: photo.date || '',
       };
-      await writeNotebookVars({ ['cover_' + name]: JSON.stringify(payload) });
+      await writeNotebookVars({ ['cover_' + name]: JSON.stringify(payload) }, false, skipRender);
       toast(name + ' 대표 이미지를 변경했어요! ★', 'ok');
     } catch (e) {
       console.warn('[JishimHUD] setCoverPhoto error', e);
       toast('대표 변경 실패: ' + (e && e.message ? e.message : String(e)), 'err');
+      throw e;
     }
   }
 
@@ -535,11 +536,11 @@
     return out;
   }
 
-  async function pinPhotoToChar(name, photo) {
+  async function pinPhotoToChar(name, photo, skipRender = false) {
     const list = pinnedPhotosOf(name);
     if (list.some((x) => x.key === photo.key)) {
       toast(name + '에 이미 꽂혀 있는 사진이에요.', 'info');
-      return;
+      return false;
     }
     const next = [{
       key: photo.key,
@@ -548,16 +549,17 @@
       date: photo.date || '',
     }].concat(list).slice(0, 12);
     recentPinned = [name].concat(recentPinned.filter((x) => x !== name)).slice(0, 2);
-    await writeNotebookVars({ ['photos_' + name]: JSON.stringify(next) });
+    await writeNotebookVars({ ['photos_' + name]: JSON.stringify(next) }, false, skipRender);
     toast(name + ' 수사 기록에 스냅샷을 꽂았어요!', 'ok');
+    return true;
   }
 
-  async function unpinPhotoFromChar(name, photoKey) {
+  async function unpinPhotoFromChar(name, photoKey, skipRender = false) {
     const list = pinnedPhotosOf(name).filter((x) => x.key !== photoKey);
     const patch = { ['photos_' + name]: list.length ? JSON.stringify(list) : '' };
     const cov = coverPhotoOf(name);
     if (cov && cov.key === photoKey) patch['cover_' + name] = '';
-    await writeNotebookVars(patch);
+    await writeNotebookVars(patch, false, skipRender);
     toast(name + ' 스냅샷을 뗐어요.', 'ok');
   }
 
@@ -887,7 +889,7 @@
     }
   }
 
-  async function writeNotebookVars(updates, replaceAll = false) {
+  async function writeNotebookVars(updates, replaceAll = false, skipRender = false) {
     if (curCharIdx === undefined || curChatIdx === undefined) {
       throw new Error('현재 채팅방을 찾을 수 없습니다.');
     }
@@ -911,7 +913,7 @@
       scriptVars = Object.assign({}, nextState);
       lastMsgHash = '';
       await renderHud();
-      if (visible) await renderModalContent();
+      if (visible && !skipRender) await renderModalContent();
     } finally {
       writeBusy = false;
     }
@@ -1751,7 +1753,7 @@
         box-shadow: 0 2px 7px rgba(0,0,0,0.12);
       }
       .dn-pthumb {
-        width: 100%; height: 124px; border-radius: 3px; overflow: hidden;
+        width: 100%; height: 154px; border-radius: 3px; overflow: hidden;
         background: #231c18; position: relative; cursor: zoom-in;
         display: flex; align-items: center; justify-content: center;
         color: #aa9675; font-size: 10px;
@@ -1925,6 +1927,21 @@
       .dn-sg-foot {
         display: flex; gap: 3px; align-items: center; justify-content: space-between;
       }
+      .dn-book-wrap {
+        position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
+      }
+      .dn-edge-nav {
+        position: absolute; top: 50%; transform: translateY(-50%); z-index: 25;
+        width: 28px; height: 118px; border: none; border-radius: 8px;
+        background: rgba(20, 14, 11, 0.28); color: rgba(247, 232, 200, 0.85);
+        font-size: 24px; font-weight: 800; line-height: 1; cursor: pointer;
+        display: flex; align-items: center; justify-content: center;
+        transition: background 0.14s, color 0.14s, width 0.14s;
+      }
+      .dn-edge-nav.left { left: 4px; }
+      .dn-edge-nav.right { right: 4px; }
+      .dn-edge-nav:hover { background: rgba(127, 41, 41, 0.78); color: #fff6e6; width: 32px; }
+      .dn-edge-nav:disabled { opacity: 0.16; cursor: default; }
       .dn-snap-strip {
         display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
       }
@@ -2062,7 +2079,11 @@
             <button class="dn-act close" id="dn-btn-close">닫기 ✕</button>
           </div>
         </div>
-        <div class="dn-book" id="dn-book"></div>
+        <div class="dn-book-wrap">
+          <button class="dn-edge-nav left" id="dn-edge-prev" title="이전 페이지">‹</button>
+          <div class="dn-book" id="dn-book"></div>
+          <button class="dn-edge-nav right" id="dn-edge-next" title="다음 페이지">›</button>
+        </div>
         <div class="dn-foot" id="dn-foot"></div>
       </div>
       <div class="dn-toast" id="dn-toast"></div>
@@ -2083,6 +2104,24 @@
       await syncData(true);
       toast('최신 채팅 기록과 동기화했어요.', 'ok');
     });
+    const edgeStep = (delta) => {
+      if (!detailCharName && activeSpread === 'photos') {
+        const filteredPhotos = photoFilterChar
+          ? chatPhotos.filter((p) => pinnedPhotosOf(photoFilterChar).some((s) => s.key === p.key))
+          : chatPhotos;
+        const totalPages = Math.max(1, Math.ceil(filteredPhotos.length / 8));
+        const nextP = photoPage + delta;
+        if (nextP >= 0 && nextP < totalPages) {
+          photoPage = nextP;
+          lastFlipDir = delta >= 0 ? 'next' : 'prev';
+          renderModalContent();
+        }
+        return;
+      }
+      stepSpread(delta);
+    };
+    document.getElementById('dn-edge-prev').addEventListener('click', () => edgeStep(-1));
+    document.getElementById('dn-edge-next').addEventListener('click', () => edgeStep(1));
 
     const gsInp = document.getElementById('dn-global-search');
     const gsClr = document.getElementById('dn-gs-clr');
@@ -2242,8 +2281,35 @@
     renderModalContent();
   }
 
+  function syncAssetUrl(name) {
+    const k = normAssetKey(name);
+    return k && assetUrlCache.has(k) ? assetUrlCache.get(k) : '';
+  }
+
+  function syncPhotoUrl(purl, inlayId) {
+    if (purl) return purl;
+    if (inlayId && inlayUrlCache.has(inlayId)) return inlayUrlCache.get(inlayId);
+    return '';
+  }
+
+  function assetImgHtml(assetName, alt, fbText) {
+    const cached = syncAssetUrl(assetName);
+    if (cached) {
+      return `<img src="${esc(cached)}" data-asset-ready="1" alt="${esc(alt)}" style="display:block;" /><span class="dn-fb dn-pfb" style="display:none;">${esc(fbText || '')}</span>`;
+    }
+    return `<img data-asset="${esc(assetName)}" alt="${esc(alt)}" style="display:none;" /><span class="dn-fb dn-pfb">${esc(fbText || '')}</span>`;
+  }
+
+  function photoImgHtml(purl, inlayId, alt, fbText) {
+    const cached = syncPhotoUrl(purl, inlayId);
+    if (cached) {
+      return `<img src="${esc(cached)}" data-photo-ready="1" data-inlay="${esc(inlayId || '')}" alt="${esc(alt)}" style="display:block;" /><span class="dn-fb dn-pfb" style="display:none;">${esc(fbText || '')}</span>`;
+    }
+    return `<img data-purl="${esc(purl || '')}" data-inlay="${esc(inlayId || '')}" alt="${esc(alt)}" style="display:none;" /><span class="dn-fb dn-pfb">${esc(fbText || '')}</span>`;
+  }
+
   async function hydrateImages(container) {
-    const imgs = container.querySelectorAll('img[data-asset]');
+    const imgs = container.querySelectorAll('img[data-asset]:not([data-asset-ready])');
     for (const img of imgs) {
       const name = img.getAttribute('data-asset');
       if (!name) continue;
@@ -2273,6 +2339,7 @@
           if (u) showLoaded(u);
         }
       });
+      if (img.getAttribute('data-photo-ready')) continue;
       if (purl) {
         showLoaded(purl);
       } else if (inlayId) {
@@ -2302,13 +2369,12 @@
     const memo = varOf('memo_' + r.name);
     const cov = coverPhotoOf(r.name);
     const imgHtml = cov
-      ? `<img data-purl="${esc(cov.url || '')}" data-inlay="${esc(cov.inlayId || '')}" alt="${esc(r.name)}" style="display:none;" />`
-      : `<img data-asset="${esc(r.asset)}" alt="${esc(r.name)}" style="display:none;" />`;
+      ? photoImgHtml(cov.url || '', cov.inlayId || '', r.name, r.name.slice(0, 1))
+      : assetImgHtml(r.asset, r.name, r.name.slice(0, 1));
     return `
       <div class="dn-card ${dead ? 'dead' : ''}" data-open-dossier="${esc(r.name)}">
         <div class="dn-photo">
           ${imgHtml}
-          <span class="dn-fb dn-pfb">${esc(r.name.slice(0, 1))}</span>
           ${cov ? '<span class="dn-pol-star" title="사용자 지정 대표 이미지">★</span>' : ''}
           ${dead ? '<div class="dn-stamp">ELIMINATED · 사망</div>' : ''}
           <span class="dn-pol-no">${esc(r.num)}</span>
@@ -2377,21 +2443,20 @@
     };
 
     const mainImgHtml = cov
-      ? `<img data-purl="${esc(cov.url || '')}" data-inlay="${esc(cov.inlayId || '')}" alt="${esc(r.name)} 대표 이미지" style="display:none;" />`
-      : `<img data-asset="${esc(r.asset)}" alt="${esc(r.name)}" style="display:none;" />`;
+      ? photoImgHtml(cov.url || '', cov.inlayId || '', r.name + ' 대표 이미지', r.name.slice(0, 1))
+      : assetImgHtml(r.asset, r.name, r.name.slice(0, 1));
 
     const leftBodyHtml = detailSnapMode ? `
       <div class="dn-snap-grid">
         ${galleryItems.map((it, gi) => {
           const isPinnedIt = it.type !== 'base' && snaps.some((s) => s.key === it.key);
           const thumbImg = it.type === 'base'
-            ? `<img data-asset="${esc(it.asset)}" alt="기본 초상화" style="display:none;" />`
-            : `<img data-purl="${esc(it.url || '')}" data-inlay="${esc(it.inlayId || '')}" alt="스냅샷" style="display:none;" />`;
+            ? assetImgHtml(it.asset, '기본 초상화', '기본')
+            : photoImgHtml(it.url || '', it.inlayId || '', '스냅샷', '로딩');
           return `
-            <div class="dn-sg-card ${it.isCover ? 'is-cover' : ''}">
+            <div class="dn-sg-card ${it.isCover ? 'is-cover' : ''}" data-sg-card="${gi}">
               <div class="dn-sg-thumb" data-zoom="1" title="클릭하여 크게 보기">
                 ${thumbImg}
-                <span class="dn-fb dn-pfb">${it.type === 'base' ? '기본' : '로딩'}</span>
                 ${it.isCover ? '<span class="dn-pol-star">★ 대표</span>' : (it.type === 'base' ? '<span class="dn-pol-no" style="left:5px;right:auto;top:5px;">기본</span>' : '')}
               </div>
               <div class="dn-sg-foot">
@@ -2409,7 +2474,6 @@
     ` : `
       <div class="dn-evid-frame ${dead ? 'dead' : ''} can-flip" id="dn-evid-toggle" style="height:375px;" title="클릭하여 스냅샷 목록 펼치기">
         ${mainImgHtml}
-        <span class="dn-fb dn-pfb">${esc(r.name.slice(0, 1))}</span>
         <span class="dn-slide-badge">${cov ? '★ 대표 · ' : ''}스냅샷 ${snaps.length}장 · 클릭 펼치기</span>
         <button class="dn-slide-zoom" id="dn-evid-zoom" title="사진 확대">🔍</button>
         ${dead ? '<div class="dn-stamp">ELIMINATED · 사망 확인</div>' : ''}
@@ -2507,28 +2571,84 @@
         if (lb && li) { lightboxUrl = img.src; li.src = img.src; lb.classList.add('show'); }
       });
     }
-    book.querySelectorAll('[data-sg-cover]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const it = galleryItems[Number(btn.getAttribute('data-sg-cover'))];
-        if (!it || it.type === 'base') return;
-        btn.disabled = true;
-        try { await setCoverPhoto(r.name, it); } finally { btn.disabled = false; }
+    const refreshSgHighlightInPlace = () => {
+      const curCov = coverPhotoOf(r.name);
+      const curCovKey = curCov ? String(curCov.key) : '';
+      book.querySelectorAll('[data-sg-card]').forEach((card) => {
+        const gi = Number(card.getAttribute('data-sg-card'));
+        const it = galleryItems[gi];
+        if (!it) return;
+        const isNowCov = it.type === 'base' ? !curCovKey : (curCovKey && String(it.key) === curCovKey);
+        it.isCover = Boolean(isNowCov);
+        card.classList.toggle('is-cover', Boolean(isNowCov));
+        const th = card.querySelector('.dn-sg-thumb');
+        if (th) {
+          const oldBadge = th.querySelector('.dn-pol-star, .dn-pol-no');
+          if (oldBadge) oldBadge.remove();
+          if (isNowCov) {
+            const sp = document.createElement('span');
+            sp.className = 'dn-pol-star';
+            sp.textContent = '★ 대표';
+            th.appendChild(sp);
+          } else if (it.type === 'base') {
+            const sp = document.createElement('span');
+            sp.className = 'dn-pol-no';
+            sp.style.cssText = 'left:5px;right:auto;top:5px;';
+            sp.textContent = '기본';
+            th.appendChild(sp);
+          }
+        }
+        const foot = card.querySelector('.dn-sg-foot');
+        if (foot) {
+          const unpinEl = foot.querySelector('[data-sg-unpin]');
+          const keepUnpin = unpinEl ? unpinEl.outerHTML : '';
+          foot.innerHTML = (isNowCov
+            ? '<span style="font-size:9.5px;font-weight:800;color:#7f2929;">현재 대표</span>'
+            : (it.type === 'base'
+              ? '<button class="dn-mini-btn" data-sg-reset="1">기본으로</button>'
+              : `<button class="dn-mini-btn star-btn" style="background:#7f2929;color:#fff5e2;border-color:#6b1d1d;" data-sg-cover="${gi}">★ 대표</button>`)) + keepUnpin;
+          bindSgFoot(foot);
+        }
       });
-    });
-    book.querySelectorAll('[data-sg-reset]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        try { await setCoverPhoto(r.name, null); } finally { btn.disabled = false; }
+    };
+    const bindSgFoot = (scope) => {
+      scope.querySelectorAll('[data-sg-cover]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const it = galleryItems[Number(btn.getAttribute('data-sg-cover'))];
+          if (!it || it.type === 'base') return;
+          btn.disabled = true;
+          try { await setCoverPhoto(r.name, it, true); refreshSgHighlightInPlace(); }
+          finally { btn.disabled = false; }
+        });
       });
-    });
-    book.querySelectorAll('[data-sg-unpin]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        await unpinPhotoFromChar(r.name, btn.getAttribute('data-sg-unpin'));
+      scope.querySelectorAll('[data-sg-reset]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try { await setCoverPhoto(r.name, null, true); refreshSgHighlightInPlace(); }
+          finally { btn.disabled = false; }
+        });
       });
-    });
+      scope.querySelectorAll('[data-sg-unpin]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await unpinPhotoFromChar(r.name, btn.getAttribute('data-sg-unpin'));
+        });
+      });
+    };
+    bindSgFoot(book);
     document.getElementById('dn-d-toggle-dead').addEventListener('click', async () => {
       const nextDead = !isDead(r.name);
-      await writeNotebookVars({ ['status_' + r.name]: nextDead ? 'dead' : 'alive' });
+      await writeNotebookVars({ ['status_' + r.name]: nextDead ? 'dead' : 'alive' }, false, true);
+      const badge = book.querySelector('.dn-badge');
+      if (badge) { badge.className = 'dn-badge ' + (nextDead ? 'dead' : 'live'); badge.textContent = nextDead ? '사망 확인' : '추적 중'; }
+      const dBtn = document.getElementById('dn-d-toggle-dead');
+      if (dBtn) { dBtn.className = 'dn-mini-btn ' + (nextDead ? '' : 'dead-btn'); dBtn.textContent = nextDead ? '생존으로 변경' : '사망 처리'; }
+      const fr = document.getElementById('dn-evid-toggle');
+      if (fr) {
+        fr.classList.toggle('dead', nextDead);
+        const oldSt = fr.querySelector('.dn-stamp');
+        if (nextDead && !oldSt) { const st = document.createElement('div'); st.className = 'dn-stamp'; st.textContent = 'ELIMINATED · 사망 확인'; fr.appendChild(st); }
+        else if (!nextDead && oldSt) oldSt.remove();
+      }
       toast(r.name + ' 상태: ' + (nextDead ? '사망 확인' : '생존'), 'ok');
     });
     document.getElementById('dn-d-edit').addEventListener('click', () => {
@@ -2717,36 +2837,24 @@
       const leftPhotos = slice.slice(0, 4);
       const rightPhotos = slice.slice(4, 8);
       const optsHtml = ROSTER.map((r) => `<option value="${esc(r.name)}">${esc(r.num)} ${esc(r.name)}</option>`).join('');
-      const quickList = [];
-      if (photoFilterChar) quickList.push(photoFilterChar);
-      for (const rn of recentPinned) {
-        if (!quickList.includes(rn) && quickList.length < 2) quickList.push(rn);
-      }
-      const cardHtml = (p, localIdx) => {
-        const owners = pinnedOwnersOf(p.key);
-        return `
-          <div class="dn-pcard">
-            <div class="dn-pthumb" data-zoom="1">
-              <img data-purl="${esc(p.url || '')}" data-inlay="${esc(p.inlayId || '')}" alt="현장 사진" style="display:none;" />
-              <span class="dn-pfb">사진 로딩…</span>
-            </div>
-            <div class="dn-pmeta"><span>#${p.msgIdx}</span><span>${esc(p.date || '날짜 없음')}</span></div>
-            <div class="dn-psug-row">
-              ${quickList.map((nm) => {
-                const pinned = owners.includes(nm);
-                return `<button class="dn-psug-chip ${pinned ? 'on' : ''}" data-sug-idx="${localIdx}" data-sug-name="${esc(nm)}" title="${pinned ? '클릭 시 해제' : '최근 인물 원클릭 꽂기'}">${pinned ? '✓ ' : '+ '}${esc(nm)}</button>`;
-              }).join('')}
-              ${!quickList.length ? '<span style="font-size:9px;color:#8c7a66;">+ 로 검색 꽂기</span>' : ''}
-              <button class="dn-psug-plus" data-pop-idx="${localIdx}" title="이름/초성 검색으로 여러 명 꽂기">+</button>
-            </div>
-            <div class="dn-ppin-row">
-              <select class="dn-pselect" id="dn-psel-${localIdx}">${optsHtml}</select>
-              <button class="dn-mini-btn" data-pin-idx="${localIdx}">꽂기</button>
-            </div>
-            ${owners.length ? `<div class="dn-pbadges">${owners.map((ow) => `<span class="dn-pbadge">📌 ${esc(ow)}<button data-unpin-owner="${esc(ow)}" data-unpin-key="${esc(p.key)}">✕</button></span>`).join('')}</div>` : ''}
-          </div>
-        `;
+      const badgesHtmlFor = (photoKey) => {
+        const owners = pinnedOwnersOf(photoKey);
+        return owners.map((ow) => `<span class="dn-pbadge">📌 ${esc(ow)}<button data-unpin-owner="${esc(ow)}" data-unpin-key="${esc(photoKey)}">✕</button></span>`).join('');
       };
+      const cardHtml = (p, localIdx) => `
+        <div class="dn-pcard" data-pcard-idx="${localIdx}">
+          <div class="dn-pthumb" data-zoom="1">
+            ${photoImgHtml(p.url || '', p.inlayId || '', '현장 사진', '사진 로딩…')}
+          </div>
+          <div class="dn-pmeta"><span>#${p.msgIdx}</span><span>${esc(p.date || '날짜 없음')}</span></div>
+          <div class="dn-ppin-row">
+            <select class="dn-pselect" id="dn-psel-${localIdx}">${optsHtml}</select>
+            <button class="dn-mini-btn" data-pin-idx="${localIdx}">꽂기</button>
+            <button class="dn-psug-plus" data-pop-idx="${localIdx}" title="이름/초성 검색으로 여러 명 꽂기">+</button>
+          </div>
+          <div class="dn-pbadges" data-pbadges-key="${esc(p.key)}">${badgesHtmlFor(p.key)}</div>
+        </div>
+      `;
 
       const renderPinPopover = () => {
         const old = document.getElementById('dn-pin-pop-bg');
@@ -2805,8 +2913,16 @@
           cb.addEventListener('click', async () => {
             const nm = cb.getAttribute('data-pop-toggle');
             const already = pinnedOwnersOf(p.key).includes(nm);
-            if (already) await unpinPhotoFromChar(nm, p.key);
-            else await pinPhotoToChar(nm, p);
+            const inPlace = !photoFilterChar;
+            if (already) await unpinPhotoFromChar(nm, p.key, inPlace);
+            else await pinPhotoToChar(nm, p, inPlace);
+            if (inPlace) {
+              const targetBadge = book.querySelector('.dn-pbadges[data-pbadges-key="' + CSS.escape(p.key) + '"]');
+              if (targetBadge) {
+                targetBadge.innerHTML = badgesHtmlFor(p.key);
+                targetBadge.querySelectorAll('[data-unpin-owner]').forEach(bindUnpinBtn);
+              }
+            }
             renderPinPopover();
           });
         });
@@ -2841,21 +2957,28 @@
         </div>
       `;
 
+      const refreshPhotoBadges = (photoKey) => {
+        book.querySelectorAll('.dn-pbadges').forEach((el) => {
+          if (el.getAttribute('data-pbadges-key') !== photoKey) return;
+          el.innerHTML = badgesHtmlFor(photoKey);
+          el.querySelectorAll('[data-unpin-owner]').forEach(bindUnpinBtn);
+        });
+      };
+      const bindUnpinBtn = (btn) => {
+        btn.addEventListener('click', async () => {
+          const ow = btn.getAttribute('data-unpin-owner');
+          const pk = btn.getAttribute('data-unpin-key');
+          await unpinPhotoFromChar(ow, pk, Boolean(!photoFilterChar));
+          if (!photoFilterChar) refreshPhotoBadges(pk);
+        });
+      };
+
       const cf = document.getElementById('dn-ph-clear-filter');
       if (cf) cf.addEventListener('click', () => { photoFilterChar = null; photoPage = 0; renderModalContent(); });
       const pp = document.getElementById('dn-ph-prev');
-      if (pp) pp.addEventListener('click', () => { if (photoPage > 0) { photoPage--; renderModalContent(); } });
+      if (pp) pp.addEventListener('click', () => { if (photoPage > 0) { photoPage--; lastFlipDir = 'prev'; renderModalContent(); } });
       const pn = document.getElementById('dn-ph-next');
-      if (pn) pn.addEventListener('click', () => { if (photoPage < totalPages - 1) { photoPage++; renderModalContent(); } });
-      book.querySelectorAll('[data-sug-idx]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const i = Number(btn.getAttribute('data-sug-idx'));
-          const nm = btn.getAttribute('data-sug-name');
-          if (!slice[i] || !nm) return;
-          if (pinnedOwnersOf(slice[i].key).includes(nm)) await unpinPhotoFromChar(nm, slice[i].key);
-          else await pinPhotoToChar(nm, slice[i]);
-        });
-      });
+      if (pn) pn.addEventListener('click', () => { if (photoPage < totalPages - 1) { photoPage++; lastFlipDir = 'next'; renderModalContent(); } });
       book.querySelectorAll('[data-pop-idx]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const i = Number(btn.getAttribute('data-pop-idx'));
@@ -2870,14 +2993,11 @@
           const i = Number(btn.getAttribute('data-pin-idx'));
           const sel = document.getElementById('dn-psel-' + i);
           if (!sel || !slice[i]) return;
-          await pinPhotoToChar(sel.value, slice[i]);
+          await pinPhotoToChar(sel.value, slice[i], true);
+          refreshPhotoBadges(slice[i].key);
         });
       });
-      book.querySelectorAll('[data-unpin-owner]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          await unpinPhotoFromChar(btn.getAttribute('data-unpin-owner'), btn.getAttribute('data-unpin-key'));
-        });
-      });
+      book.querySelectorAll('[data-unpin-owner]').forEach(bindUnpinBtn);
 
       setSpreadFooter();
       applyFlipAnim(book);
