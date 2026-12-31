@@ -1,16 +1,17 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.5.6
+//@version 1.6.0
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
 /*
- * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.6 · PocketRisu Plugin API v3.0)
- * - 수첩을 열거나 불러올 때 닫힌 가죽 커버 화면 먼저 표시 (클릭 시 펼침 · 인물 칩은 바로 이동)
- * - writeNotebookVars 후 lastMsgHash 즉시 갱신으로 1~2초 뒤 번쩍임 완전 제거
- * - 좌우 끝 페이지 넘기기 버튼: 반투명 박스/‹› 제거 → 깔끔한 투명 클릭 영역 유지
- * - 상단바 최소화(—) 버튼 추가 (보던 탭·인물 상태 유지하며 접고 다시 열면 이어보기)
- * - 사이드 현장 모니터에 설정(⚙) 버튼 추가 (좌/우 도킹, 기본 접힘, 봇 전용, 위치 초기화)
+ * 신도연의 수사 수첩 (v1.6.0 · PocketRisu Plugin API v3.0)
+ * - 현장 모니터 카드 삭제: 표지 클릭 시 수첩 바로 열기 (개요 직행)
+ * - 표지 펼치기 첫 화면 삭제: 수첩 열면 곧바로 개요 화면 표시
+ * - 대형 봇(60~100명) 대응 탭 개편: 상단 4탭 [개요 · 인물 · 이전 기록 · 현장 사진]
+ *   + 인물 탭 내 필터(전체/생존/사망) · 보기 전환(카드 4명 / 목록 16명) · 페이지 점프
+ * - 상단 검색창 축소(96px) · 백업/복원 제거 → ⚙ 설정 패널('이사하기' 백업/복원 + 도킹/보기/봇 필터)
+ * - — 최소화 시 리스헬퍼 스타일 사이드 미니 탭으로 접힘 (클릭 시 보던 페이지 복귀)
  */
 
 (async () => {
@@ -353,13 +354,7 @@
 
   const SECTION_SPREADS = [
     { key: 'overview', label: '개요', kind: 'overview' },
-    { key: 'case_01_04', label: '01~04', title: 'CASE NO. 01 ~ 04', indices: [0, 1, 2, 3] },
-    { key: 'case_05_08', label: '05~08', title: 'CASE NO. 05 ~ 08', indices: [4, 5, 6, 7] },
-    { key: 'case_09_12', label: '09~12', title: 'CASE NO. 09 ~ 12', indices: [8, 9, 10, 11] },
-    { key: 'case_13_16', label: '13~16', title: 'CASE NO. 13 ~ 16', indices: [12, 13, 14, 15] },
-    { key: 'case_17_20', label: '17~20', title: 'CASE NO. 17 ~ 20', indices: [16, 17, 18, 19] },
-    { key: 'case_21_24', label: '21~24', title: 'CASE NO. 21 ~ 24', indices: [20, 21, 22, 23] },
-    { key: 'case_25_27', label: '25~27', title: 'CASE NO. 25 ~ 27', indices: [24, 25, 26] },
+    { key: 'roster', label: '인물', kind: 'roster' },
     { key: 'archive', label: '이전 기록', kind: 'archive' },
     { key: 'photos', label: '현장 사진', kind: 'photos' },
   ];
@@ -367,11 +362,12 @@
   const ROSTER_NAMES = new Set(ROSTER.map((r) => r.name));
   const DEFAULT_PREFS = {
     dock: 'right',        // 'right' | 'left'
-    collapsed: true,      // 기본: 닫힌 가죽 수첩 커버로 시작!
+    collapsed: true,
     hidden: false,
-    top: 210,             // BGM 버튼과 안 겹치도록 기본 y 위치
-    customPos: null,      // 드래그 후 { left, top } 저장
+    top: 210,
+    customPos: null,
     onlyTargetBot: true,
+    rosterView: 'card',   // 'card' (4명) | 'list' (16명 · 대형 봇 대응)
   };
 
   // ===========================================================================
@@ -404,9 +400,10 @@
   let pollTimer = null;
   let pollBusy = false;
   let writeBusy = false;
-  let showHudSettings = false;
-  let coverScreen = false;
+  let isEdgeMinimized = false;
   let hasMinimizedState = false;
+  let rosterPage = 0;
+  let rosterFilter = 'all';    // 'all' | 'alive' | 'dead'
 
   let curCharIdx = undefined;
   let curChatIdx = undefined;
@@ -698,8 +695,9 @@
   function findSpreadForChar(name) {
     const idx = ROSTER.findIndex((r) => r.name === name);
     if (idx === -1) return 'overview';
-    const sp = SECTION_SPREADS.find((s) => Array.isArray(s.indices) && s.indices.includes(idx));
-    return sp ? sp.key : 'overview';
+    const per = prefs.rosterView === 'list' ? 16 : 4;
+    rosterPage = Math.floor(idx / per);
+    return 'roster';
   }
 
   function toast(msg, kind = 'info') {
@@ -1178,21 +1176,68 @@
     const body = await doc.querySelector('body');
     if (!body) return;
 
-    const deadCount = ROSTER.filter((r) => isDead(r.name)).length;
-    const canonCount = splitLines(varOf('canon_notes')).length;
-    const lastEvent = latestLine(varOf('archive_log'));
     const sig = JSON.stringify({
-      d: prefs.dock, c: prefs.collapsed, t: prefs.top, cp: prefs.customPos,
-      ot: prefs.onlyTargetBot, st: showHudSettings,
-      dt: sceneInfo.date, loc: sceneInfo.location, cast: sceneInfo.cast,
-      dead: deadCount, canon: canonCount, ev: lastEvent,
-      deadList: ROSTER.filter((r) => isDead(r.name)).map((r) => r.name),
+      d: prefs.dock, t: prefs.top, cp: prefs.customPos,
+      ot: prefs.onlyTargetBot, em: isEdgeMinimized,
     });
     if (hudEl && sig === hudBodySig) return;
     hudBodySig = sig;
 
     await removeHud();
 
+    // 최소화(—) 상태: 리스헬퍼 스타일 사이드 미니 탭으로 화면 끝에 깔끔하게 부착!
+    if (isEdgeMinimized) {
+      const isLeft = prefs.dock === 'left';
+      const tabWrap = await safeMake('div', null, {
+        position: 'fixed',
+        'z-index': '960',
+        top: clamp(Number(prefs.top) || 240, 64, 760) + 'px',
+        [isLeft ? 'left' : 'right']: '0',
+        'font-family': '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif',
+        'user-select': 'none',
+      });
+      try { await tabWrap.setAttribute('data-jishim-hud', '1'); } catch { /* ignore */ }
+
+      const pill = await safeMake('button', null, {
+        width: '32px',
+        height: '86px',
+        padding: '6px 0',
+        border: '1px solid rgba(212,175,112,0.55)',
+        [isLeft ? 'border-left' : 'border-right']: 'none',
+        'border-radius': isLeft ? '0 10px 10px 0' : '10px 0 0 10px',
+        background: 'linear-gradient(180deg, rgba(44,24,20,0.95), rgba(24,15,13,0.97))',
+        'box-shadow': isLeft ? '4px 6px 16px rgba(0,0,0,0.45)' : '-4px 6px 16px rgba(0,0,0,0.45)',
+        color: '#f0d8a3',
+        cursor: 'pointer',
+        display: 'flex',
+        'flex-direction': 'column',
+        'align-items': 'center',
+        'justify-content': 'center',
+        gap: '5px',
+      });
+      try { await pill.setAttribute('title', '수사 수첩 다시 펼치기 (보던 페이지 유지)'); } catch { /* ignore */ }
+
+      await pill.appendChild(await safeMake('span', '🗂️', {
+        'font-size': '13px', 'line-height': '1', 'pointer-events': 'none',
+      }));
+      await pill.appendChild(await safeMake('span', '수첩', {
+        'font-size': '10px', 'font-weight': '800', 'writing-mode': 'vertical-rl',
+        'letter-spacing': '0.14em', color: '#ebd09a', 'pointer-events': 'none',
+      }));
+
+      await hudOn(pill, 'click', async () => {
+        isEdgeMinimized = false;
+        hudBodySig = '';
+        await openNotebook(null, false, false);
+      });
+
+      await tabWrap.appendChild(pill);
+      await body.appendChild(tabWrap);
+      hudEl = tabWrap;
+      return;
+    }
+
+    // 기본 상태: 닫힌 가죽 수첩 표지 (현장 모니터 카드 없음 · 클릭 시 바로 수첩 개요 열림!)
     const posCss = {};
     if (prefs.customPos && typeof prefs.customPos.left === 'number' && typeof prefs.customPos.top === 'number') {
       posCss.left = clamp(prefs.customPos.left, 6, 1800) + 'px';
@@ -1206,7 +1251,7 @@
     const wrap = await safeMake('div', null, Object.assign({
       position: 'fixed',
       'z-index': '960',
-      width: prefs.collapsed ? '184px' : '228px',
+      width: '154px',
       'box-sizing': 'border-box',
       'font-family': '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif',
       color: '#ece2d0',
@@ -1214,300 +1259,56 @@
     }, posCss));
     try { await wrap.setAttribute('data-jishim-hud', '1'); } catch { /* ignore */ }
 
-    if (prefs.collapsed) {
-      const coverBtn = await safeMake('button', null, {
-        position: 'relative',
-        width: '184px',
-        height: '304px',
-        padding: '0',
-        border: 'none',
-        background: 'transparent',
-        'background-image': 'url("' + COVER_DATA_URL + '")',
-        'background-size': 'contain',
-        'background-repeat': 'no-repeat',
-        'background-position': 'center',
-        filter: 'drop-shadow(0 16px 26px rgba(0,0,0,0.68))',
-        cursor: 'pointer',
-        display: 'flex',
-        'flex-direction': 'column',
-        'align-items': 'center',
-        'justify-content': 'center',
-        'touch-action': 'none',
-      });
-      try { await coverBtn.setAttribute('title', '신도연의 수사 수첩 (클릭: 현장 모니터 열기 · 드래그: 이동)'); } catch { /* ignore */ }
-
-      // Embossed gold foil title inside the leather center
-      const titlePlate = await safeMake('div', null, {
-        display: 'flex', 'flex-direction': 'column', 'align-items': 'center', 'justify-content': 'center',
-        'pointer-events': 'none',
-        'text-shadow': '0 2px 5px rgba(0,0,0,0.95)',
-        'letter-spacing': '0.1em',
-        'margin-top': '-48px',
-        gap: '2px',
-      });
-      await titlePlate.appendChild(await safeMake('span', '신도연의', {
-        color: '#dfc084', 'font-size': '11px', 'font-weight': '600', opacity: '0.9',
-      }));
-      await titlePlate.appendChild(await safeMake('span', '수사 수첩', {
-        color: '#f0d8a3', 'font-size': '17px', 'font-weight': '800', 'line-height': '1.2',
-      }));
-      await titlePlate.appendChild(await safeMake('span', 'CASE FILE', {
-        color: '#b8965d', 'font-size': '9px', 'font-weight': '700', 'margin-top': '4px', 'letter-spacing': '0.2em',
-      }));
-      await coverBtn.appendChild(titlePlate);
-
-      await hudOn(coverBtn, 'click', async () => {
-        if (Date.now() - lastDragAt < 260) return;
-        prefs.collapsed = false;
-        await savePrefs();
-        hudBodySig = '';
-        await renderHud();
-      });
-
-      await wrap.appendChild(coverBtn);
-      await body.appendChild(wrap);
-      hudEl = wrap;
-      wireHudDrag(wrap, coverBtn, body);
-      return;
-    }
-
-    const card = await safeMake('div', null, {
-      display: 'flex', 'flex-direction': 'column',
-      'border-radius': '12px', overflow: 'hidden',
-      border: '1px solid rgba(184,147,90,0.44)',
-      background: 'linear-gradient(165deg, rgba(25,19,16,0.95), rgba(15,12,11,0.97))',
-      'box-shadow': '0 14px 36px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,232,195,0.08)',
-      'font-size': '11.5px', 'line-height': '1.4',
+    const coverBtn = await safeMake('button', null, {
+      position: 'relative',
+      width: '154px',
+      height: '254px',
+      padding: '0',
+      border: 'none',
+      background: 'transparent',
+      'background-image': 'url("' + COVER_DATA_URL + '")',
+      'background-size': 'contain',
+      'background-repeat': 'no-repeat',
+      'background-position': 'center',
+      filter: 'drop-shadow(0 16px 26px rgba(0,0,0,0.68))',
+      cursor: 'pointer',
+      display: 'flex',
+      'flex-direction': 'column',
+      'align-items': 'center',
+      'justify-content': 'center',
+      'touch-action': 'none',
     });
+    try { await coverBtn.setAttribute('title', '신도연의 수사 수첩 (클릭: 바로 열기 · 드래그: 이동)'); } catch { /* ignore */ }
 
-    // Draggable header bar
-    const head = await safeMake('div', null, {
-      display: 'flex', 'align-items': 'center', 'justify-content': 'space-between',
-      padding: '8px 10px',
-      background: 'linear-gradient(90deg, rgba(130,32,32,0.38), rgba(34,26,22,0.92))',
-      'border-bottom': '1px solid rgba(184,147,90,0.26)',
-      cursor: 'grab', 'touch-action': 'none',
+    const titlePlate = await safeMake('div', null, {
+      display: 'flex', 'flex-direction': 'column', 'align-items': 'center', 'justify-content': 'center',
+      'pointer-events': 'none',
+      'text-shadow': '0 2px 5px rgba(0,0,0,0.95)',
+      'letter-spacing': '0.09em',
+      'margin-top': '-40px',
+      gap: '2px',
     });
-    const hLeft = await safeMake('div', null, { display: 'flex', 'align-items': 'center', gap: '6px' });
-    await hLeft.appendChild(await safeMake('span', null, {
-      width: '7px', height: '7px', 'border-radius': '50%',
-      background: '#e04f4f', 'box-shadow': '0 0 8px rgba(224,79,79,0.9)',
-      display: 'inline-block', flex: 'none',
+    await titlePlate.appendChild(await safeMake('span', '신도연의', {
+      color: '#dfc084', 'font-size': '10px', 'font-weight': '600', opacity: '0.92',
     }));
-    await hLeft.appendChild(await safeMake('span', '현장 모니터', {
-      'font-size': '11.5px', 'font-weight': '700', color: '#f3e5cc', 'letter-spacing': '0.03em',
+    await titlePlate.appendChild(await safeMake('span', '수사 수첩', {
+      color: '#f0d8a3', 'font-size': '15px', 'font-weight': '800', 'line-height': '1.2',
     }));
-
-    const hBtns = await safeMake('div', null, { display: 'flex', 'align-items': 'center', gap: '3px' });
-    const mkMiniBtn = async (label, title) => {
-      const b = await safeMake('button', label, {
-        width: '20px', height: '20px', padding: '0',
-        'border-radius': '5px',
-        border: '1px solid rgba(184,147,90,0.28)',
-        background: 'rgba(255,255,255,0.06)',
-        color: '#d9c39f', 'font-size': '10px', cursor: 'pointer',
-        display: 'flex', 'align-items': 'center', 'justify-content': 'center',
-      });
-      try { await b.setAttribute('title', title); } catch { /* ignore */ }
-      return b;
-    };
-
-    const setBtn = await mkMiniBtn('⚙', 'HUD 설정');
-    const flipBtn = await mkMiniBtn('⇄', '좌/우 도킹 전환 (위치 초기화)');
-    const colBtn = await mkMiniBtn('—', '가죽 수첩 커버로 접기');
-
-    await hudOn(setBtn, 'click', async () => {
-      showHudSettings = !showHudSettings;
-      hudBodySig = '';
-      await renderHud();
-    });
-    await hudOn(flipBtn, 'click', async () => {
-      prefs.customPos = null;
-      prefs.dock = prefs.dock === 'left' ? 'right' : 'left';
-      await savePrefs();
-      hudBodySig = '';
-      await renderHud();
-    });
-    await hudOn(colBtn, 'click', async () => {
-      prefs.collapsed = true;
-      showHudSettings = false;
-      await savePrefs();
-      hudBodySig = '';
-      await renderHud();
-    });
-
-    await hBtns.appendChild(setBtn);
-    await hBtns.appendChild(flipBtn);
-    await hBtns.appendChild(colBtn);
-    await head.appendChild(hLeft);
-    await head.appendChild(hBtns);
-    await card.appendChild(head);
-
-    // Body
-    const bodyBox = await safeMake('div', null, {
-      display: 'flex', 'flex-direction': 'column', gap: '7px', padding: '9px 10px',
-    });
-
-    const metaBox = await safeMake('div', null, {
-      display: 'flex', 'flex-direction': 'column', gap: '3px',
-      padding: '6px 8px', 'border-radius': '7px',
-      background: 'rgba(244,234,213,0.06)',
-      border: '1px solid rgba(184,147,90,0.16)',
-    });
-    await metaBox.appendChild(await safeMake('div', '📅 ' + (sceneInfo.date || '날짜 대기 중'), {
-      color: '#e8d8ba', 'font-size': '11px', 'font-weight': '600',
-      'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis',
+    await titlePlate.appendChild(await safeMake('span', 'CASE FILE', {
+      color: '#b8965d', 'font-size': '8.5px', 'font-weight': '700', 'margin-top': '3px', 'letter-spacing': '0.18em',
     }));
-    await metaBox.appendChild(await safeMake('div', '📍 ' + (sceneInfo.location || '위치 확인 전'), {
-      color: '#c7b89c', 'font-size': '11px',
-      'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis',
-    }));
-    await bodyBox.appendChild(metaBox);
+    await coverBtn.appendChild(titlePlate);
 
-    const castLabelRow = await safeMake('div', null, {
-      display: 'flex', 'justify-content': 'space-between', 'align-items': 'center',
-      'font-size': '10px', color: '#a8987c',
+    await hudOn(coverBtn, 'click', async () => {
+      if (Date.now() - lastDragAt < 260) return;
+      isEdgeMinimized = false;
+      await openNotebook('overview', false, false);
     });
-    await castLabelRow.appendChild(await safeMake('span', '등장 인물 (' + sceneInfo.cast.length + ')'));
-    await castLabelRow.appendChild(await safeMake('span', '사망 ' + deadCount + ' · 설정 ' + canonCount, {
-      color: '#d99c72', 'font-weight': '600',
-    }));
-    await bodyBox.appendChild(castLabelRow);
 
-    const chipWrap = await safeMake('div', null, {
-      display: 'flex', 'flex-wrap': 'wrap', gap: '4px',
-    });
-    if (sceneInfo.cast.length) {
-      for (const name of sceneInfo.cast) {
-        const dead = isDead(name);
-        const inRoster = ROSTER_NAMES.has(name);
-        const chip = await safeMake('button', (dead ? '✕ ' : '') + name, {
-          padding: '2px 6px', 'border-radius': '5px',
-          border: dead
-            ? '1px solid rgba(196,65,65,0.45)'
-            : inRoster ? '1px solid rgba(184,147,90,0.38)' : '1px solid rgba(255,255,255,0.14)',
-          background: dead
-            ? 'rgba(120,28,28,0.28)'
-            : inRoster ? 'rgba(184,147,90,0.14)' : 'rgba(255,255,255,0.05)',
-          color: dead ? '#e29898' : inRoster ? '#f0dfc0' : '#b9ad99',
-          'font-size': '10.5px',
-          'text-decoration': dead ? 'line-through' : 'none',
-          cursor: inRoster ? 'pointer' : 'default',
-          'line-height': '1.35',
-        });
-        if (inRoster) {
-          await hudOn(chip, 'click', () => openCharDossier(name));
-        }
-        await chipWrap.appendChild(chip);
-      }
-    } else {
-      await chipWrap.appendChild(await safeMake('span', '감지된 인물 없음', {
-        color: '#807462', 'font-size': '10.5px',
-      }));
-    }
-    await bodyBox.appendChild(chipWrap);
-
-    if (lastEvent) {
-      await bodyBox.appendChild(await safeMake('div', lastEvent.length > 52 ? lastEvent.slice(0, 52) + '…' : lastEvent, {
-        padding: '5px 7px', 'border-radius': '6px',
-        'border-left': '2px solid #b34242',
-        background: 'rgba(0,0,0,0.28)',
-        color: '#c9bc9f', 'font-size': '10px', 'line-height': '1.35',
-      }));
-    }
-
-    const openBtn = await safeMake('button', '수사 수첩 열기', {
-      width: '100%', padding: '7px 10px', 'border-radius': '7px',
-      border: '1px solid rgba(212,175,112,0.52)',
-      background: 'linear-gradient(135deg, #6e2323, #4a1717)',
-      color: '#fbf0dc', 'font-size': '11.5px', 'font-weight': '700',
-      cursor: 'pointer', 'letter-spacing': '0.02em',
-      'box-shadow': '0 4px 12px rgba(0,0,0,0.35)',
-    });
-    await hudOn(openBtn, 'click', () => openNotebook(activeSpread || 'overview'));
-    await bodyBox.appendChild(openBtn);
-
-    const subRow = await safeMake('div', null, { display: 'flex', gap: '5px' });
-    const bkBtn = await safeMake('button', '백업 .json', {
-      flex: '1', padding: '4px 6px', 'border-radius': '6px',
-      border: '1px solid rgba(184,147,90,0.28)',
-      background: 'rgba(255,255,255,0.05)', color: '#d7c5a5',
-      'font-size': '10.5px', cursor: 'pointer',
-    });
-    const rsBtn = await safeMake('button', '복원', {
-      flex: '1', padding: '4px 6px', 'border-radius': '6px',
-      border: '1px solid rgba(184,147,90,0.28)',
-      background: 'rgba(255,255,255,0.05)', color: '#d7c5a5',
-      'font-size': '10.5px', cursor: 'pointer',
-    });
-    await hudOn(bkBtn, 'click', () => downloadBackup());
-    await hudOn(rsBtn, 'click', () => triggerRestore());
-    await subRow.appendChild(bkBtn);
-    await subRow.appendChild(rsBtn);
-    await bodyBox.appendChild(subRow);
-
-    if (showHudSettings) {
-      const spPanel = await safeMake('div', null, {
-        display: 'flex', 'flex-direction': 'column', gap: '5px',
-        padding: '7px 8px', 'border-radius': '7px',
-        background: 'rgba(18,13,11,0.72)',
-        border: '1px solid rgba(184,147,90,0.34)',
-      });
-      await spPanel.appendChild(await safeMake('div', '⚙ HUD 빠른 설정', {
-        color: '#f0d8a3', 'font-size': '10.5px', 'font-weight': '700',
-      }));
-      const mkSetRow = async (label, valText, onClick) => {
-        const row = await safeMake('div', null, {
-          display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '6px',
-          'font-size': '10.5px', color: '#cfc0a5',
-        });
-        await row.appendChild(await safeMake('span', label));
-        const b = await safeMake('button', valText, {
-          padding: '2px 7px', 'border-radius': '5px',
-          border: '1px solid rgba(184,147,90,0.34)',
-          background: 'rgba(184,147,90,0.14)', color: '#f3e5cc',
-          'font-size': '10px', 'font-weight': '700', cursor: 'pointer',
-        });
-        await hudOn(b, 'click', onClick);
-        await row.appendChild(b);
-        return row;
-      };
-      await spPanel.appendChild(await mkSetRow('도킹 방향', prefs.dock === 'left' ? '왼쪽' : '오른쪽', async () => {
-        prefs.customPos = null;
-        prefs.dock = prefs.dock === 'left' ? 'right' : 'left';
-        await savePrefs();
-        hudBodySig = '';
-        await renderHud();
-      }));
-      await spPanel.appendChild(await mkSetRow('대상 봇', prefs.onlyTargetBot ? '지심수배 전용' : '모든 봇', async () => {
-        prefs.onlyTargetBot = !prefs.onlyTargetBot;
-        await savePrefs();
-        hudBodySig = '';
-        await updateHudVisibility();
-        await renderHud();
-      }));
-      await spPanel.appendChild(await mkSetRow('기본 위치', '초기화', async () => {
-        prefs.customPos = null;
-        prefs.top = DEFAULT_PREFS.top;
-        await savePrefs();
-        hudBodySig = '';
-        await renderHud();
-      }));
-      await spPanel.appendChild(await mkSetRow('수첩 열기', '커버 화면', async () => {
-        showHudSettings = false;
-        hudBodySig = '';
-        await renderHud();
-        await openNotebook('overview', false, true);
-      }));
-      await bodyBox.appendChild(spPanel);
-    }
-
-    await card.appendChild(bodyBox);
-    await wrap.appendChild(card);
+    await wrap.appendChild(coverBtn);
     await body.appendChild(wrap);
     hudEl = wrap;
-
-    wireHudDrag(wrap, head, body);
+    wireHudDrag(wrap, coverBtn, body);
   }
 
   // ===========================================================================
@@ -1945,12 +1746,64 @@
         position: relative; flex: none; display: flex; align-items: center;
       }
       .dn-gsearch {
-        width: 124px; padding: 3px 22px 3px 8px; border-radius: 999px;
+        width: 96px; padding: 3px 20px 3px 8px; border-radius: 999px;
         border: 1px solid rgba(184,147,90,0.38); background: rgba(255,250,240,0.1);
         color: #f6ead4; font-size: 10.5px; outline: none;
+        transition: width 0.14s ease, border-color 0.14s ease;
       }
       .dn-gsearch::placeholder { color: rgba(230,211,177,0.58); }
-      .dn-gsearch:focus { border-color: #e0b97a; background: rgba(255,250,240,0.16); width: 148px; }
+      .dn-gsearch:focus { border-color: #e0b97a; background: rgba(255,250,240,0.16); width: 136px; }
+      .dn-set-bg {
+        position: fixed; inset: 0; z-index: 9992;
+        background: rgba(8, 6, 5, 0.56);
+        display: none; align-items: center; justify-content: center; padding: 16px;
+      }
+      .dn-set-bg.show { display: flex; }
+      .dn-set-box {
+        width: min(380px, 92vw);
+        background: #231914; color: #f3e6cf;
+        border: 1.5px solid #a8834d; border-radius: 12px;
+        box-shadow: 0 22px 54px rgba(0,0,0,0.75);
+        padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+      }
+      .dn-set-head {
+        display: flex; justify-content: space-between; align-items: center;
+        font-size: 13.5px; font-weight: 800; color: #f0d8a3;
+        border-bottom: 1px solid rgba(184,147,90,0.28); padding-bottom: 8px;
+      }
+      .dn-set-sec {
+        background: rgba(255,250,240,0.05); border: 1px solid rgba(184,147,90,0.22);
+        border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+      }
+      .dn-set-sec-title { font-size: 11px; font-weight: 800; color: #dfc084; }
+      .dn-set-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.5px; }
+      .dn-set-btn {
+        padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(184,147,90,0.42);
+        background: rgba(184,147,90,0.16); color: #f8ecd4; font-size: 11px; font-weight: 700; cursor: pointer;
+      }
+      .dn-set-btn:hover { background: rgba(184,147,90,0.28); }
+      .dn-roster-bar {
+        display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        font-size: 10.5px;
+      }
+      .dn-rf-chip {
+        padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(110,82,50,0.34);
+        background: #f2e8d4; color: #4a3525; font-size: 10px; font-weight: 700; cursor: pointer;
+      }
+      .dn-rf-chip.on { background: #7f2929; border-color: #6b1d1d; color: #fff6e8; }
+      .dn-rlist { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; flex: 1; min-height: 0; }
+      .dn-rrow {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        padding: 6px 8px; border-radius: 6px; cursor: pointer;
+        background: #fcf7eb; border: 1px solid rgba(110,82,50,0.24);
+        font-size: 11px; color: #2a1e16;
+      }
+      .dn-rrow:hover { background: #f2e4ca; border-color: rgba(127,41,41,0.45); }
+      .dn-rrow.dead { opacity: 0.72; text-decoration: line-through; }
+      .dn-rrow-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .dn-rrow-num { font-size: 10px; font-weight: 800; color: #7f2929; flex: none; }
+      .dn-rrow-name { font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .dn-rrow-role { font-size: 10px; color: #6e5742; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .dn-gsearch-clr {
         position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
         border: none; background: transparent; color: #d8c39f; cursor: pointer;
@@ -2181,9 +2034,8 @@
           </div>
           <div class="dn-actions">
             <button class="dn-act" id="dn-btn-refresh" title="새로고침">↻</button>
-            <button class="dn-act" id="dn-btn-backup">백업</button>
-            <button class="dn-act" id="dn-btn-restore">복원</button>
-            <button class="dn-act" id="dn-btn-min" title="최소화 (보던 페이지 유지)">—</button>
+            <button class="dn-act" id="dn-btn-settings" title="설정 (이사하기 백업/복원 · 도킹 · 보기 방식)">⚙</button>
+            <button class="dn-act" id="dn-btn-min" title="최소화 (사이드 미니 탭으로 접기)">—</button>
             <button class="dn-act close" id="dn-btn-close">닫기 ✕</button>
           </div>
         </div>
@@ -2193,6 +2045,43 @@
           <button class="dn-edge-nav right" id="dn-edge-next" aria-label="다음 페이지" title="다음 페이지"></button>
         </div>
         <div class="dn-foot" id="dn-foot"></div>
+      </div>
+      <div class="dn-set-bg" id="dn-settings-bg">
+        <div class="dn-set-box" role="dialog" aria-label="수첩 설정">
+          <div class="dn-set-head">
+            <span>⚙ 수첩 설정</span>
+            <button class="dn-act close" id="dn-set-close" style="padding:2px 8px;">닫기 ✕</button>
+          </div>
+          <div class="dn-set-sec">
+            <div class="dn-set-sec-title">이사하기 (데이터 백업 · 복원)</div>
+            <div class="dn-set-row">
+              <span>현재 채팅방 기록 저장/불러오기</span>
+              <div style="display:flex;gap:5px;">
+                <button class="dn-set-btn" id="dn-set-backup">백업 .json</button>
+                <button class="dn-set-btn" id="dn-set-restore">복원</button>
+              </div>
+            </div>
+          </div>
+          <div class="dn-set-sec">
+            <div class="dn-set-sec-title">화면 · 도킹 설정</div>
+            <div class="dn-set-row">
+              <span>사이드 도킹 방향</span>
+              <button class="dn-set-btn" id="dn-set-dock">오른쪽</button>
+            </div>
+            <div class="dn-set-row">
+              <span>인물 목록 기본 보기</span>
+              <button class="dn-set-btn" id="dn-set-rview">카드 (4명)</button>
+            </div>
+            <div class="dn-set-row">
+              <span>대상 봇 범위</span>
+              <button class="dn-set-btn" id="dn-set-bot">지심수배 전용</button>
+            </div>
+            <div class="dn-set-row">
+              <span>표지/미니탭 위치</span>
+              <button class="dn-set-btn" id="dn-set-resetpos">기본 위치로 초기화</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="dn-toast" id="dn-toast"></div>
       <div class="dn-lightbox" id="dn-lightbox"><img id="dn-lightbox-img" alt="확대 사진" /></div>
@@ -2204,16 +2093,72 @@
     });
     const lb = document.getElementById('dn-lightbox');
     lb.addEventListener('click', () => { lightboxUrl = ''; lb.classList.remove('show'); });
+    const setBg = document.getElementById('dn-settings-bg');
+    const syncSetLabels = () => {
+      document.getElementById('dn-set-dock').textContent = prefs.dock === 'left' ? '왼쪽' : '오른쪽';
+      document.getElementById('dn-set-rview').textContent = prefs.rosterView === 'list' ? '목록 (16명)' : '카드 (4명)';
+      document.getElementById('dn-set-bot').textContent = prefs.onlyTargetBot ? '지심수배 전용' : '모든 봇';
+    };
+    document.getElementById('dn-btn-settings').addEventListener('click', () => {
+      syncSetLabels();
+      setBg.classList.add('show');
+    });
+    document.getElementById('dn-set-close').addEventListener('click', () => setBg.classList.remove('show'));
+    setBg.addEventListener('click', (e) => { if (e.target === setBg) setBg.classList.remove('show'); });
+    document.getElementById('dn-set-backup').addEventListener('click', downloadBackup);
+    document.getElementById('dn-set-restore').addEventListener('click', triggerRestore);
+    document.getElementById('dn-set-dock').addEventListener('click', async () => {
+      prefs.customPos = null;
+      prefs.dock = prefs.dock === 'left' ? 'right' : 'left';
+      await savePrefs();
+      syncSetLabels();
+      hudBodySig = '';
+      await renderHud();
+      toast('도킹 방향을 ' + (prefs.dock === 'left' ? '왼쪽' : '오른쪽') + '으로 바꿨어요.', 'ok');
+    });
+    document.getElementById('dn-set-rview').addEventListener('click', async () => {
+      prefs.rosterView = prefs.rosterView === 'list' ? 'card' : 'list';
+      rosterPage = 0;
+      await savePrefs();
+      syncSetLabels();
+      if (activeSpread === 'roster' && !detailCharName) await renderModalContent();
+    });
+    document.getElementById('dn-set-bot').addEventListener('click', async () => {
+      prefs.onlyTargetBot = !prefs.onlyTargetBot;
+      await savePrefs();
+      syncSetLabels();
+      hudBodySig = '';
+      await updateHudVisibility();
+      await renderHud();
+    });
+    document.getElementById('dn-set-resetpos').addEventListener('click', async () => {
+      prefs.customPos = null;
+      prefs.top = DEFAULT_PREFS.top;
+      await savePrefs();
+      hudBodySig = '';
+      await renderHud();
+      toast('위치를 기본 자리로 되돌렸어요.', 'ok');
+    });
     document.getElementById('dn-btn-min').addEventListener('click', minimizeNotebook);
     document.getElementById('dn-btn-close').addEventListener('click', closeNotebook);
-    document.getElementById('dn-btn-backup').addEventListener('click', downloadBackup);
-    document.getElementById('dn-btn-restore').addEventListener('click', triggerRestore);
     document.getElementById('dn-btn-refresh').addEventListener('click', async () => {
       lastMsgHash = '';
       await syncData(true);
       toast('최신 채팅 기록과 동기화했어요.', 'ok');
     });
     const edgeStep = (delta) => {
+      if (!detailCharName && activeSpread === 'roster') {
+        const list = ROSTER.filter((r) => rosterFilter === 'alive' ? !isDead(r.name) : rosterFilter === 'dead' ? isDead(r.name) : true);
+        const per = prefs.rosterView === 'list' ? 16 : 4;
+        const tot = Math.max(1, Math.ceil(list.length / per));
+        const nxt = rosterPage + delta;
+        if (nxt >= 0 && nxt < tot) {
+          rosterPage = nxt;
+          lastFlipDir = delta >= 0 ? 'next' : 'prev';
+          renderModalContent();
+          return;
+        }
+      }
       if (!detailCharName && activeSpread === 'photos') {
         const filteredPhotos = photoFilterChar
           ? chatPhotos.filter((p) => pinnedPhotosOf(photoFilterChar).some((s) => s.key === p.key))
@@ -2325,16 +2270,16 @@
   function renderTabs() {
     const box = document.getElementById('dn-tabs');
     if (!box) return;
-    box.innerHTML = SECTION_SPREADS.map((s) =>
-      `<button class="dn-tab ${!detailCharName && activeSpread === s.key ? 'active' : ''}" data-sp="${s.key}">${esc(s.label)}</button>`
-    ).join('');
+    box.innerHTML = SECTION_SPREADS.map((s) => {
+      const lbl = s.key === 'roster' ? ('인물 ' + ROSTER.length) : s.label;
+      return `<button class="dn-tab ${!detailCharName && activeSpread === s.key ? 'active' : ''}" data-sp="${s.key}">${esc(lbl)}</button>`;
+    }).join('');
     box.querySelectorAll('.dn-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextKey = btn.getAttribute('data-sp') || 'overview';
         const curIdx = SECTION_SPREADS.findIndex((s) => s.key === activeSpread);
         const nxtIdx = SECTION_SPREADS.findIndex((s) => s.key === nextKey);
-        lastFlipDir = (coverScreen || detailCharName) ? 'open' : (nxtIdx >= curIdx ? 'next' : 'prev');
-        coverScreen = false;
+        lastFlipDir = detailCharName ? 'open' : (nxtIdx >= curIdx ? 'next' : 'prev');
         detailCharName = null;
         activeSpread = nextKey;
         editingChar = null;
@@ -2796,41 +2741,8 @@
 
     const edgePrev = document.getElementById('dn-edge-prev');
     const edgeNext = document.getElementById('dn-edge-next');
-    if (edgePrev) edgePrev.disabled = coverScreen;
-    if (edgeNext) edgeNext.disabled = coverScreen;
-
-    if (coverScreen) {
-      book.innerHTML = `
-        <div class="dn-cover-stage">
-          <button class="dn-cover-btn" id="dn-open-cover-btn" title="클릭하여 수사 수첩 펼치기">
-            <div class="dn-cover-plate">
-              <span style="color:#dfc084;font-size:15px;font-weight:600;opacity:0.92;">신도연의</span>
-              <span style="color:#f0d8a3;font-size:26px;font-weight:800;line-height:1.2;">수사 수첩</span>
-              <span style="color:#b8965d;font-size:11px;font-weight:700;margin-top:6px;letter-spacing:0.24em;">CASE FILE</span>
-            </div>
-          </button>
-          <div class="dn-cover-hint">표지를 클릭하면 수첩이 펼쳐집니다</div>
-        </div>
-      `;
-      const foot = document.getElementById('dn-foot');
-      if (foot) {
-        foot.innerHTML = `
-          <div class="dn-fmid">CLOSED COVER · 표지를 눌러 펼치기</div>
-          <button class="dn-fbtn next" id="dn-cover-open-foot">수첩 펼치기 ▶</button>
-        `;
-        document.getElementById('dn-cover-open-foot').addEventListener('click', () => {
-          coverScreen = false;
-          lastFlipDir = 'open';
-          renderModalContent();
-        });
-      }
-      document.getElementById('dn-open-cover-btn').addEventListener('click', () => {
-        coverScreen = false;
-        lastFlipDir = 'open';
-        renderModalContent();
-      });
-      return;
-    }
+    if (edgePrev) edgePrev.disabled = false;
+    if (edgeNext) edgeNext.disabled = false;
 
     if (detailCharName) {
       await renderDetailSpread(book, detailCharName);
@@ -3154,22 +3066,83 @@
       return;
     }
 
-    const items = (sp.indices || []).map((i) => ROSTER[i]).filter(Boolean);
-    const leftItems = items.slice(0, 2);
-    const rightItems = items.slice(2, 4);
+    const filteredRoster = ROSTER.filter((r) =>
+      rosterFilter === 'alive' ? !isDead(r.name)
+        : rosterFilter === 'dead' ? isDead(r.name)
+        : true
+    );
+    const isList = prefs.rosterView === 'list';
+    const perPage = isList ? 16 : 4;
+    const totalRosterPages = Math.max(1, Math.ceil(filteredRoster.length / perPage));
+    rosterPage = clamp(rosterPage, 0, totalRosterPages - 1);
+    const items = filteredRoster.slice(rosterPage * perPage, rosterPage * perPage + perPage);
+    const half = isList ? 8 : 2;
+    const leftItems = items.slice(0, half);
+    const rightItems = items.slice(half, half * 2);
+    const deadTotal = ROSTER.filter((r) => isDead(r.name)).length;
+    const aliveTotal = ROSTER.length - deadTotal;
 
-    book.innerHTML = `
-      <div class="dn-page">
-        <div class="dn-page-top"><span>${esc(sp.title)}</span><span>PAGE L</span></div>
-        <div class="dn-polaroid-grid">${leftItems.map(polaroidCardHtml).join('')}</div>
-      </div>
-      ${ringsHtml()}
-      <div class="dn-page">
-        <div class="dn-page-top"><span>${esc(sp.title)}</span><span>PAGE R</span></div>
-        <div class="dn-polaroid-grid">${rightItems.map(polaroidCardHtml).join('')}</div>
+    const mkListRow = (r) => {
+      const d = isDead(r.name);
+      return `<div class="dn-rrow ${d ? 'dead' : ''}" data-open-dossier="${esc(r.name)}">
+        <div class="dn-rrow-left">
+          <span class="dn-rrow-num">${esc(r.num)}</span>
+          <span class="dn-rrow-name">${esc(r.name)}</span>
+          <span class="dn-rrow-role">${esc(varOf('ability_' + r.name) || r.ability || r.role || '')}</span>
+        </div>
+        <span class="dn-badge ${d ? 'dead' : 'live'}">${d ? '사망' : '추적'}</span>
+      </div>`;
+    };
+
+    const pageOpts = Array.from({ length: totalRosterPages }, (_, pi) => {
+      const a = String(pi * perPage + 1).padStart(2, '0');
+      const b = String(Math.min(filteredRoster.length, (pi + 1) * perPage)).padStart(2, '0');
+      return `<option value="${pi}" ${pi === rosterPage ? 'selected' : ''}>${pi + 1}/${totalRosterPages} (${a}~${b})</option>`;
+    }).join('');
+
+    const barHtml = `
+      <div class="dn-roster-bar">
+        <button class="dn-rf-chip ${rosterFilter === 'all' ? 'on' : ''}" data-rf="all">전체 ${ROSTER.length}</button>
+        <button class="dn-rf-chip ${rosterFilter === 'alive' ? 'on' : ''}" data-rf="alive">생존 ${aliveTotal}</button>
+        <button class="dn-rf-chip ${rosterFilter === 'dead' ? 'on' : ''}" data-rf="dead">사망 ${deadTotal}</button>
+        <button class="dn-rf-chip" id="dn-rview-toggle" title="카드/목록 보기 전환">${isList ? '목록 ▾' : '카드 ▾'}</button>
+        <select id="dn-rpage-sel" style="font-size:10px;padding:1px 4px;border-radius:4px;border:1px solid rgba(110,82,50,0.34);background:#fffdf7;color:#3a2515;">${pageOpts}</select>
       </div>
     `;
 
+    book.innerHTML = `
+      <div class="dn-page">
+        <div class="dn-page-top"><span>인물 명부 · ${rosterPage + 1}/${totalRosterPages}</span>${barHtml}</div>
+        ${isList
+          ? `<div class="dn-rlist">${leftItems.map(mkListRow).join('') || '<div style="opacity:0.6;padding:12px;">해당 인물이 없습니다.</div>'}</div>`
+          : `<div class="dn-polaroid-grid">${leftItems.map(polaroidCardHtml).join('') || '<div style="opacity:0.6;padding:12px;">해당 인물이 없습니다.</div>'}</div>`}
+      </div>
+      ${ringsHtml()}
+      <div class="dn-page">
+        <div class="dn-page-top"><span>CASE NO. ${String(rosterPage * perPage + 1).padStart(2, '0')} ~ ${String(Math.min(filteredRoster.length, (rosterPage + 1) * perPage)).padStart(2, '0')}</span><span>${isList ? '대형 목록' : 'PAGE R'}</span></div>
+        ${isList
+          ? `<div class="dn-rlist">${rightItems.map(mkListRow).join('')}</div>`
+          : `<div class="dn-polaroid-grid">${rightItems.map(polaroidCardHtml).join('')}</div>`}
+      </div>
+    `;
+
+    book.querySelectorAll('[data-rf]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        rosterFilter = btn.getAttribute('data-rf') || 'all';
+        rosterPage = 0;
+        renderModalContent();
+      });
+    });
+    document.getElementById('dn-rview-toggle').addEventListener('click', async () => {
+      prefs.rosterView = isList ? 'card' : 'list';
+      rosterPage = 0;
+      await savePrefs();
+      renderModalContent();
+    });
+    document.getElementById('dn-rpage-sel').addEventListener('change', (e) => {
+      rosterPage = Number(e.target.value) || 0;
+      renderModalContent();
+    });
     book.querySelectorAll('[data-open-dossier]').forEach((card) => {
       card.addEventListener('click', () => {
         lastFlipDir = 'open';
@@ -3179,67 +3152,81 @@
       });
     });
 
-    setSpreadFooter();
+    renderFooterNav(
+      rosterPage > 0 ? ('이전 ' + rosterPage + '/' + totalRosterPages) : '개요',
+      rosterPage < totalRosterPages - 1 ? ('다음 ' + (rosterPage + 2) + '/' + totalRosterPages) : '이전 기록',
+      '인물 ' + (rosterPage + 1) + ' / ' + totalRosterPages + '  ·  ' + (isList ? '목록' : '카드'),
+      () => {
+        if (rosterPage > 0) { rosterPage -= 1; lastFlipDir = 'prev'; renderModalContent(); }
+        else { activeSpread = 'overview'; lastFlipDir = 'prev'; renderModalContent(); }
+      },
+      () => {
+        if (rosterPage < totalRosterPages - 1) { rosterPage += 1; lastFlipDir = 'next'; renderModalContent(); }
+        else { activeSpread = 'archive'; lastFlipDir = 'next'; renderModalContent(); }
+      }
+    );
     applyFlipAnim(book);
     await hydrateImages(book);
   }
 
   async function openCharDossier(name) {
     detailCharName = name;
-    coverScreen = false;
     hasMinimizedState = false;
+    isEdgeMinimized = false;
     editingChar = null;
     editingGlobal = false;
     activeSpread = findSpreadForChar(name);
     await openNotebook(activeSpread, true, false);
   }
 
-  async function openNotebook(spread = null, keepDetail = false, forceCover = null) {
-    if (forceCover === true) {
-      coverScreen = true;
-      if (!keepDetail) detailCharName = null;
-      if (spread) activeSpread = spread;
-    } else if (forceCover === false) {
-      coverScreen = false;
-      if (!keepDetail) detailCharName = null;
-      if (spread) activeSpread = spread;
-    } else if (hasMinimizedState) {
-      // 최소화 상태에서 다시 열면 보던 탭/인물 그대로 이어보기
-      coverScreen = false;
+  async function openNotebook(spread = null, keepDetail = false, _forceCover = null) {
+    isEdgeMinimized = false;
+    if (hasMinimizedState && !spread && !keepDetail) {
       hasMinimizedState = false;
     } else {
-      // 처음 열거나 닫기(✕) 후 다시 열면 가죽 수첩 커버 먼저 표시
+      hasMinimizedState = false;
       if (!keepDetail) detailCharName = null;
       if (spread) activeSpread = spread;
-      coverScreen = !keepDetail;
     }
     visible = true;
+    hudBodySig = '';
     await syncData(true);
     try { await Risuai.showContainer('fullscreen'); } catch (e) { console.warn('[JishimHUD] showContainer', e); }
     await renderModalContent();
   }
 
   async function minimizeNotebook() {
-    hasMinimizedState = !coverScreen;
+    hasMinimizedState = true;
+    isEdgeMinimized = true;
     visible = false;
     editingChar = null;
     editingGlobal = false;
     pinPopoverPhoto = null;
     const oldPop = document.getElementById('dn-pin-pop-bg');
     if (oldPop) oldPop.remove();
+    const setBg = document.getElementById('dn-settings-bg');
+    if (setBg) setBg.classList.remove('show');
     try { await Risuai.hideContainer(); } catch (e) { console.warn('[JishimHUD] hideContainer', e); }
+    hudBodySig = '';
+    await renderHud();
   }
 
   async function closeNotebook() {
     visible = false;
     hasMinimizedState = false;
-    coverScreen = true;
+    isEdgeMinimized = false;
+    activeSpread = 'overview';
+    detailCharName = null;
     editingChar = null;
     editingGlobal = false;
     pinPopoverPhoto = null;
     const oldPop = document.getElementById('dn-pin-pop-bg');
     if (oldPop) oldPop.remove();
+    const setBg = document.getElementById('dn-settings-bg');
+    if (setBg) setBg.classList.remove('show');
     try { await Risuai.hideContainer(); } catch (e) { console.warn('[JishimHUD] hideContainer', e); }
+    hudBodySig = '';
+    await renderHud();
   }
 
   window.addEventListener('keydown', (e) => {
