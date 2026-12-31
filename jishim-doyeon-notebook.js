@@ -1,6 +1,6 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.6.0
+//@version 1.6.1
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
@@ -360,10 +360,17 @@
   ];
 
   const ROSTER_NAMES = new Set(ROSTER.map((r) => r.name));
+  const PLUGIN_VERSION = 'v1.6.1';
   const DEFAULT_PREFS = {
     dock: 'right',        // 'right' | 'left'
     collapsed: true,
     hidden: false,
+    enabled: true,        // 수첩 전체 켜기/끄기
+    llmMode: 'ax',        // 'main' | 'ax' | 'off'
+    idleStyle: 'cover',   // 'cover' (가죽 표지) | 'tab' (사이드 미니 탭)
+    density: 'normal',    // 'normal' | 'compact'
+    photosPerPage: 8,     // 8 | 12
+    hidePinnedPhotos: false,
     top: 210,
     customPos: null,
     onlyTargetBot: true,
@@ -440,7 +447,8 @@
       k.startsWith('ability_') ||
       k.startsWith('status_') ||
       k.startsWith('photos_') ||
-      k.startsWith('cover_')
+      k.startsWith('cover_') ||
+      k === 'notebook_llm_mode'
     );
   }
 
@@ -1167,7 +1175,7 @@
   }
 
   async function renderHudInner() {
-    if (unloaded || prefs.hidden || (!isTargetBot && prefs.onlyTargetBot)) {
+    if (unloaded || prefs.hidden || prefs.enabled === false || (!isTargetBot && prefs.onlyTargetBot)) {
       if (hudEl) await removeHud();
       return;
     }
@@ -1176,17 +1184,18 @@
     const body = await doc.querySelector('body');
     if (!body) return;
 
+    const showMiniTab = isEdgeMinimized || prefs.idleStyle === 'tab';
     const sig = JSON.stringify({
       d: prefs.dock, t: prefs.top, cp: prefs.customPos,
-      ot: prefs.onlyTargetBot, em: isEdgeMinimized,
+      ot: prefs.onlyTargetBot, en: prefs.enabled, em: showMiniTab,
     });
     if (hudEl && sig === hudBodySig) return;
     hudBodySig = sig;
 
     await removeHud();
 
-    // 최소화(—) 상태: 리스헬퍼 스타일 사이드 미니 탭으로 화면 끝에 깔끔하게 부착!
-    if (isEdgeMinimized) {
+    // 최소화(—) 또는 기본 대기 '사이드 미니 탭' 상태: 리스헬퍼 스타일 사이드 미니 탭 부착!
+    if (showMiniTab) {
       const isLeft = prefs.dock === 'left';
       const tabWrap = await safeMake('div', null, {
         position: 'fixed',
@@ -1782,6 +1791,21 @@
         background: rgba(184,147,90,0.16); color: #f8ecd4; font-size: 11px; font-weight: 700; cursor: pointer;
       }
       .dn-set-btn:hover { background: rgba(184,147,90,0.28); }
+      .dn-set-btn.danger { border-color: rgba(217,87,87,0.52); background: rgba(150,36,36,0.28); color: #ffd9d9; }
+      .dn-set-btn.danger:hover { background: rgba(180,42,42,0.5); }
+      .dn-set-sel {
+        padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(184,147,90,0.42);
+        background: #1a120e; color: #f8ecd4; font-size: 11px; font-weight: 700; outline: none; cursor: pointer;
+      }
+      .dn-set-ver {
+        text-align: right; font-size: 10px; font-weight: 700;
+        color: rgba(216,195,159,0.58); letter-spacing: 0.04em; margin-top: 2px;
+      }
+      .dn-backdrop.dn-compact .dn-card { padding: 5px; }
+      .dn-backdrop.dn-compact .dn-cname { font-size: 11.5px; }
+      .dn-backdrop.dn-compact .dn-rrow { padding: 4px 7px; font-size: 10.5px; }
+      .dn-backdrop.dn-compact .dn-note { font-size: 10.8px; padding: 7px 9px; }
+      .dn-backdrop.dn-compact .dn-tline { font-size: 10.2px; padding: 4px 7px; }
       .dn-roster-bar {
         display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
         font-size: 10.5px;
@@ -2047,26 +2071,39 @@
         <div class="dn-foot" id="dn-foot"></div>
       </div>
       <div class="dn-set-bg" id="dn-settings-bg">
-        <div class="dn-set-box" role="dialog" aria-label="수첩 설정">
+        <div class="dn-set-box" role="dialog" aria-label="수첩 설정" style="max-height:86vh;overflow-y:auto;">
           <div class="dn-set-head">
             <span>⚙ 수첩 설정</span>
             <button class="dn-act close" id="dn-set-close" style="padding:2px 8px;">닫기 ✕</button>
           </div>
           <div class="dn-set-sec">
-            <div class="dn-set-sec-title">이사하기 (데이터 백업 · 복원)</div>
+            <div class="dn-set-sec-title">기본 작동</div>
             <div class="dn-set-row">
-              <span>현재 채팅방 기록 저장/불러오기</span>
-              <div style="display:flex;gap:5px;">
-                <button class="dn-set-btn" id="dn-set-backup">백업 .json</button>
-                <button class="dn-set-btn" id="dn-set-restore">복원</button>
-              </div>
+              <span>수첩 사용 (켜기/끄기)</span>
+              <button class="dn-set-btn" id="dn-set-enabled">켜짐</button>
+            </div>
+            <div class="dn-set-row">
+              <span>수첩 돌릴 모델</span>
+              <select class="dn-set-sel" id="dn-set-llm">
+                <option value="main">메인 모델</option>
+                <option value="ax">보조 모델</option>
+                <option value="off">끄기</option>
+              </select>
             </div>
           </div>
           <div class="dn-set-sec">
             <div class="dn-set-sec-title">화면 · 도킹 설정</div>
             <div class="dn-set-row">
+              <span>기본 대기 형태</span>
+              <button class="dn-set-btn" id="dn-set-idle">가죽 표지</button>
+            </div>
+            <div class="dn-set-row">
               <span>사이드 도킹 방향</span>
               <button class="dn-set-btn" id="dn-set-dock">오른쪽</button>
+            </div>
+            <div class="dn-set-row">
+              <span>글자 크기 · 화면 밀도</span>
+              <button class="dn-set-btn" id="dn-set-density">보통</button>
             </div>
             <div class="dn-set-row">
               <span>인물 목록 기본 보기</span>
@@ -2081,6 +2118,39 @@
               <button class="dn-set-btn" id="dn-set-resetpos">기본 위치로 초기화</button>
             </div>
           </div>
+          <div class="dn-set-sec">
+            <div class="dn-set-sec-title">현장 사진 (앨범)</div>
+            <div class="dn-set-row">
+              <span>페이지당 표시 장수</span>
+              <button class="dn-set-btn" id="dn-set-ppp">8장</button>
+            </div>
+            <div class="dn-set-row">
+              <span>꽂기 완료 사진 숨기기</span>
+              <button class="dn-set-btn" id="dn-set-hidepin">OFF</button>
+            </div>
+          </div>
+          <div class="dn-set-sec">
+            <div class="dn-set-sec-title">이사하기 (데이터 백업 · 복원)</div>
+            <div class="dn-set-row">
+              <span>현재 채팅방 기록 저장/불러오기</span>
+              <div style="display:flex;gap:5px;">
+                <button class="dn-set-btn" id="dn-set-backup">백업 .json</button>
+                <button class="dn-set-btn" id="dn-set-restore">복원</button>
+              </div>
+            </div>
+          </div>
+          <div class="dn-set-sec">
+            <div class="dn-set-sec-title">안전 · 초기화</div>
+            <div class="dn-set-row">
+              <span>이미지 캐시 비우기</span>
+              <button class="dn-set-btn" id="dn-set-clearcache">캐시 비우기</button>
+            </div>
+            <div class="dn-set-row">
+              <span>현재 채팅 수첩 데이터 초기화</span>
+              <button class="dn-set-btn danger" id="dn-set-wipedata">초기화</button>
+            </div>
+          </div>
+          <div class="dn-set-ver">${PLUGIN_VERSION}</div>
         </div>
       </div>
       <div class="dn-toast" id="dn-toast"></div>
@@ -2094,10 +2164,20 @@
     const lb = document.getElementById('dn-lightbox');
     lb.addEventListener('click', () => { lightboxUrl = ''; lb.classList.remove('show'); });
     const setBg = document.getElementById('dn-settings-bg');
+    const applyDensityClass = () => {
+      root.classList.toggle('dn-compact', prefs.density === 'compact');
+    };
+    applyDensityClass();
     const syncSetLabels = () => {
+      document.getElementById('dn-set-enabled').textContent = prefs.enabled === false ? '꺼짐' : '켜짐';
+      document.getElementById('dn-set-llm').value = prefs.llmMode || 'ax';
+      document.getElementById('dn-set-idle').textContent = prefs.idleStyle === 'tab' ? '사이드 미니 탭' : '가죽 표지';
       document.getElementById('dn-set-dock').textContent = prefs.dock === 'left' ? '왼쪽' : '오른쪽';
+      document.getElementById('dn-set-density').textContent = prefs.density === 'compact' ? '작게' : '보통';
       document.getElementById('dn-set-rview').textContent = prefs.rosterView === 'list' ? '목록 (16명)' : '카드 (4명)';
       document.getElementById('dn-set-bot').textContent = prefs.onlyTargetBot ? '지심수배 전용' : '모든 봇';
+      document.getElementById('dn-set-ppp').textContent = (Number(prefs.photosPerPage) === 12 ? '12장' : '8장');
+      document.getElementById('dn-set-hidepin').textContent = prefs.hidePinnedPhotos ? 'ON' : 'OFF';
     };
     document.getElementById('dn-btn-settings').addEventListener('click', () => {
       syncSetLabels();
@@ -2105,6 +2185,69 @@
     });
     document.getElementById('dn-set-close').addEventListener('click', () => setBg.classList.remove('show'));
     setBg.addEventListener('click', (e) => { if (e.target === setBg) setBg.classList.remove('show'); });
+    document.getElementById('dn-set-enabled').addEventListener('click', async () => {
+      prefs.enabled = prefs.enabled === false ? true : false;
+      await savePrefs();
+      syncSetLabels();
+      hudBodySig = '';
+      await renderHud();
+      toast(prefs.enabled ? '수첩을 켰어요.' : '수첩 HUD를 껐어요. (상단 메뉴에서 다시 열 수 있어요)', 'ok');
+    });
+    document.getElementById('dn-set-llm').addEventListener('change', async (e) => {
+      const m = e.target.value;
+      prefs.llmMode = m;
+      await savePrefs();
+      try {
+        await writeNotebookVars({ notebook_llm_mode: m }, false, true);
+      } catch { /* ignore if no chat */ }
+      const label = m === 'main' ? '메인 모델' : m === 'off' ? '끄기' : '보조 모델';
+      toast('수첩 자동 기록 모델: ' + label, 'ok');
+    });
+    document.getElementById('dn-set-idle').addEventListener('click', async () => {
+      prefs.idleStyle = prefs.idleStyle === 'tab' ? 'cover' : 'tab';
+      await savePrefs();
+      syncSetLabels();
+      hudBodySig = '';
+      await renderHud();
+      toast('기본 대기 형태: ' + (prefs.idleStyle === 'tab' ? '사이드 미니 탭' : '가죽 표지'), 'ok');
+    });
+    document.getElementById('dn-set-density').addEventListener('click', async () => {
+      prefs.density = prefs.density === 'compact' ? 'normal' : 'compact';
+      await savePrefs();
+      applyDensityClass();
+      syncSetLabels();
+      toast('화면 밀도: ' + (prefs.density === 'compact' ? '작게' : '보통'), 'ok');
+    });
+    document.getElementById('dn-set-ppp').addEventListener('click', async () => {
+      prefs.photosPerPage = Number(prefs.photosPerPage) === 12 ? 8 : 12;
+      photoPage = 0;
+      await savePrefs();
+      syncSetLabels();
+      if (activeSpread === 'photos' && !detailCharName) await renderModalContent();
+    });
+    document.getElementById('dn-set-hidepin').addEventListener('click', async () => {
+      prefs.hidePinnedPhotos = !prefs.hidePinnedPhotos;
+      photoPage = 0;
+      await savePrefs();
+      syncSetLabels();
+      if (activeSpread === 'photos' && !detailCharName) await renderModalContent();
+    });
+    document.getElementById('dn-set-clearcache').addEventListener('click', async () => {
+      assetUrlCache.clear();
+      inlayUrlCache.clear();
+      toast('이미지 캐시를 비웠어요.', 'ok');
+      await renderModalContent();
+    });
+    document.getElementById('dn-set-wipedata').addEventListener('click', async () => {
+      if (!confirm('현재 채팅방의 수첩 기록(메모·사망·사진 꽂기·대표 지정)을 모두 초기화할까요?')) return;
+      if (!confirm('정말 초기화할까요? 되돌리려면 백업 .json 파일이 필요해요.')) return;
+      try {
+        await writeNotebookVars({ notebook_llm_mode: prefs.llmMode || 'ax' }, true, false);
+        toast('현재 채팅방 수첩 데이터를 초기화했어요.', 'ok');
+      } catch (err) {
+        toast('초기화 실패: ' + (err && err.message ? err.message : String(err)), 'err');
+      }
+    });
     document.getElementById('dn-set-backup').addEventListener('click', downloadBackup);
     document.getElementById('dn-set-restore').addEventListener('click', triggerRestore);
     document.getElementById('dn-set-dock').addEventListener('click', async () => {
@@ -2160,10 +2303,14 @@
         }
       }
       if (!detailCharName && activeSpread === 'photos') {
-        const filteredPhotos = photoFilterChar
+        const pp = Number(prefs.photosPerPage) === 12 ? 12 : 8;
+        let filteredPhotos = photoFilterChar
           ? chatPhotos.filter((p) => pinnedPhotosOf(photoFilterChar).some((s) => s.key === p.key))
           : chatPhotos;
-        const totalPages = Math.max(1, Math.ceil(filteredPhotos.length / 8));
+        if (prefs.hidePinnedPhotos && !photoFilterChar) {
+          filteredPhotos = filteredPhotos.filter((p) => pinnedOwnersOf(p.key).length === 0);
+        }
+        const totalPages = Math.max(1, Math.ceil(filteredPhotos.length / pp));
         const nextP = photoPage + delta;
         if (nextP >= 0 && nextP < totalPages) {
           photoPage = nextP;
@@ -2885,17 +3032,21 @@
     }
 
     if (sp.kind === 'photos') {
-      const perPage = 8;
-      const filteredPhotos = photoFilterChar
+      const perPage = Number(prefs.photosPerPage) === 12 ? 12 : 8;
+      let filteredPhotos = photoFilterChar
         ? chatPhotos.filter((p) => pinnedPhotosOf(photoFilterChar).some((s) => s.key === p.key))
         : chatPhotos;
+      if (prefs.hidePinnedPhotos && !photoFilterChar) {
+        filteredPhotos = filteredPhotos.filter((p) => pinnedOwnersOf(p.key).length === 0);
+      }
       const total = filteredPhotos.length;
       const totalPages = Math.max(1, Math.ceil(total / perPage));
       if (photoPage >= totalPages) photoPage = totalPages - 1;
       if (photoPage < 0) photoPage = 0;
       const slice = filteredPhotos.slice(photoPage * perPage, photoPage * perPage + perPage);
-      const leftPhotos = slice.slice(0, 4);
-      const rightPhotos = slice.slice(4, 8);
+      const halfPh = perPage / 2;
+      const leftPhotos = slice.slice(0, halfPh);
+      const rightPhotos = slice.slice(halfPh, perPage);
       const optsHtml = ROSTER.map((r) => `<option value="${esc(r.name)}">${esc(r.num)} ${esc(r.name)}</option>`).join('');
       const badgesHtmlFor = (photoKey) => {
         const owners = pinnedOwnersOf(photoKey);
