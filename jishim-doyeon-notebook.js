@@ -1,6 +1,6 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.6.3
+//@version 1.6.4
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
@@ -360,7 +360,7 @@
   ];
 
   const ROSTER_NAMES = new Set(ROSTER.map((r) => r.name));
-  const PLUGIN_VERSION = 'v1.6.3';
+  const PLUGIN_VERSION = 'v1.6.4';
   const DEFAULT_PREFS = {
     dock: 'right',        // 'right' | 'left'
     collapsed: true,
@@ -3341,7 +3341,7 @@
 
     renderFooterNav(
       rosterPage > 0 ? ('이전 ' + rosterPage + '/' + totalRosterPages) : '개요',
-      rosterPage < totalRosterPages - 1 ? ('다음 ' + (rosterPage + 2) + '/' + totalRosterPages) : '이전 기록',
+      rosterPage < totalRosterPages - 1 ? ('다음 ' + (rosterPage + 2) + '/' + totalRosterPages) : '현장 사진',
       '인물 ' + (rosterPage + 1) + ' / ' + totalRosterPages + '  ·  ' + (isList ? '목록' : '카드'),
       () => {
         if (rosterPage > 0) { rosterPage -= 1; lastFlipDir = 'prev'; renderModalContent(); }
@@ -3349,7 +3349,7 @@
       },
       () => {
         if (rosterPage < totalRosterPages - 1) { rosterPage += 1; lastFlipDir = 'next'; renderModalContent(); }
-        else { activeSpread = 'archive'; lastFlipDir = 'next'; renderModalContent(); }
+        else { activeSpread = 'photos'; photoPage = 0; lastFlipDir = 'next'; renderModalContent(); }
       }
     );
     applyFlipAnim(book);
