@@ -1,6 +1,6 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.6.4
+//@version 1.6.5
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
@@ -636,9 +636,9 @@
 
   function varOf(key) {
     if (!scriptVars) return '';
-    if (scriptVars[key] !== undefined && scriptVars[key] !== null) return String(scriptVars[key]);
     const dk = '$' + key;
-    if (scriptVars[dk] !== undefined && scriptVars[dk] !== null) return String(scriptVars[dk]);
+    if (scriptVars[dk] !== undefined && scriptVars[dk] !== null && String(scriptVars[dk]) !== '') return String(scriptVars[dk]);
+    if (scriptVars[key] !== undefined && scriptVars[key] !== null) return String(scriptVars[key]);
     return '';
   }
 
@@ -648,7 +648,8 @@
       delete obj[cleanKey];
       delete obj['$' + cleanKey];
     } else {
-      obj[cleanKey] = String(val);
+      delete obj[cleanKey];
+      obj['$' + cleanKey] = String(val);
     }
   }
 
@@ -943,6 +944,7 @@
       const clean = k.replace(/^\$/, '');
       if (!isNotebookVarKey(clean)) continue;
       if (v === '' || v === null || v === undefined) continue;
+      if (!k.startsWith('$') && data[clean] !== undefined) continue;
       data[clean] = String(v);
     }
     return data;
