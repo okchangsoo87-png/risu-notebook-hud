@@ -1,16 +1,16 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.5.5
+//@version 1.5.6
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
 /*
- * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.5 · PocketRisu Plugin API v3.0)
- * - 현장 사진 카드에서 자동/최근 추천 칩 줄 제거 → [#01 한소미 ▾][꽂기][+] 한 줄 압축 + 큰 썸네일
- * - 수첩 좌우 끝 클릭으로 페이지/사진 페이지 넘기기 (‹ / ›)
- * - 번쩍임/재로딩 제거: 캐시된 이미지 즉시 표시 + 핀·해제·대표·사망 부분 DOM 업데이트 + writeBusy 락
- * - 상단 통합 인물 검색(이름/번호/초성) ↔ 현장 사진 필터 & 도시에 바로 이동 연동
- * - 상세 도시에: 대표 이미지 1회 클릭 → 스냅샷 전체 그리드(순서 고정 · 클릭 확대 · ★ 대표 설정 · 해제)
+ * 신도연의 수사 수첩 · C안 사이드 미니 도킹 HUD (v1.5.6 · PocketRisu Plugin API v3.0)
+ * - 수첩을 열거나 불러올 때 닫힌 가죽 커버 화면 먼저 표시 (클릭 시 펼침 · 인물 칩은 바로 이동)
+ * - writeNotebookVars 후 lastMsgHash 즉시 갱신으로 1~2초 뒤 번쩍임 완전 제거
+ * - 좌우 끝 페이지 넘기기 버튼: 반투명 박스/‹› 제거 → 깔끔한 투명 클릭 영역 유지
+ * - 상단바 최소화(—) 버튼 추가 (보던 탭·인물 상태 유지하며 접고 다시 열면 이어보기)
+ * - 사이드 현장 모니터에 설정(⚙) 버튼 추가 (좌/우 도킹, 기본 접힘, 봇 전용, 위치 초기화)
  */
 
 (async () => {
@@ -404,6 +404,9 @@
   let pollTimer = null;
   let pollBusy = false;
   let writeBusy = false;
+  let showHudSettings = false;
+  let coverScreen = false;
+  let hasMinimizedState = false;
 
   let curCharIdx = undefined;
   let curChatIdx = undefined;
@@ -831,6 +834,14 @@
   // ===========================================================================
   // Data Sync (read/write active chat scriptstate)
   // ===========================================================================
+  function computeSyncSig(ci, chi, chat, vars) {
+    const varSig = JSON.stringify(Object.entries(vars || {}).filter(([k]) => isNotebookVarKey(k.replace(/^\$/, ''))).sort());
+    const lastMsg = chat && Array.isArray(chat.message) && chat.message.length
+      ? String(chat.message[chat.message.length - 1].data || '').slice(-350)
+      : '';
+    return ci + '|' + chi + '|' + lastMsg + '|' + varSig + '|' + prefs.dock + '|' + prefs.collapsed + '|' + prefs.hidden + '|' + JSON.stringify(prefs.customPos);
+  }
+
   async function syncData(force = false) {
     if (unloaded || pollBusy || writeBusy) return;
     pollBusy = true;
@@ -865,11 +876,7 @@
       curChat = chat;
 
       const vars = (chat && chat.scriptstate && typeof chat.scriptstate === 'object') ? chat.scriptstate : {};
-      const varSig = JSON.stringify(Object.entries(vars).filter(([k]) => isNotebookVarKey(k.replace(/^\$/, ''))).sort());
-      const lastMsg = chat && Array.isArray(chat.message) && chat.message.length
-        ? String(chat.message[chat.message.length - 1].data || '').slice(-350)
-        : '';
-      const sig = ci + '|' + chi + '|' + lastMsg + '|' + varSig + '|' + prefs.dock + '|' + prefs.collapsed + '|' + prefs.hidden + '|' + JSON.stringify(prefs.customPos);
+      const sig = computeSyncSig(ci, chi, chat, vars);
 
       if (!force && sig === lastMsgHash) {
         await updateHudVisibility();
@@ -911,7 +918,8 @@
       fresh.scriptstate = nextState;
       await Risuai.setChatToIndex(curCharIdx, curChatIdx, fresh);
       scriptVars = Object.assign({}, nextState);
-      lastMsgHash = '';
+      curChat = fresh;
+      lastMsgHash = computeSyncSig(curCharIdx, curChatIdx, fresh, nextState);
       await renderHud();
       if (visible && !skipRender) await renderModalContent();
     } finally {
@@ -1175,6 +1183,7 @@
     const lastEvent = latestLine(varOf('archive_log'));
     const sig = JSON.stringify({
       d: prefs.dock, c: prefs.collapsed, t: prefs.top, cp: prefs.customPos,
+      ot: prefs.onlyTargetBot, st: showHudSettings,
       dt: sceneInfo.date, loc: sceneInfo.location, cast: sceneInfo.cast,
       dead: deadCount, canon: canonCount, ev: lastEvent,
       deadList: ROSTER.filter((r) => isDead(r.name)).map((r) => r.name),
@@ -1303,9 +1312,15 @@
       return b;
     };
 
+    const setBtn = await mkMiniBtn('⚙', 'HUD 설정');
     const flipBtn = await mkMiniBtn('⇄', '좌/우 도킹 전환 (위치 초기화)');
     const colBtn = await mkMiniBtn('—', '가죽 수첩 커버로 접기');
 
+    await hudOn(setBtn, 'click', async () => {
+      showHudSettings = !showHudSettings;
+      hudBodySig = '';
+      await renderHud();
+    });
     await hudOn(flipBtn, 'click', async () => {
       prefs.customPos = null;
       prefs.dock = prefs.dock === 'left' ? 'right' : 'left';
@@ -1315,11 +1330,13 @@
     });
     await hudOn(colBtn, 'click', async () => {
       prefs.collapsed = true;
+      showHudSettings = false;
       await savePrefs();
       hudBodySig = '';
       await renderHud();
     });
 
+    await hBtns.appendChild(setBtn);
     await hBtns.appendChild(flipBtn);
     await hBtns.appendChild(colBtn);
     await head.appendChild(hLeft);
@@ -1428,6 +1445,62 @@
     await subRow.appendChild(bkBtn);
     await subRow.appendChild(rsBtn);
     await bodyBox.appendChild(subRow);
+
+    if (showHudSettings) {
+      const spPanel = await safeMake('div', null, {
+        display: 'flex', 'flex-direction': 'column', gap: '5px',
+        padding: '7px 8px', 'border-radius': '7px',
+        background: 'rgba(18,13,11,0.72)',
+        border: '1px solid rgba(184,147,90,0.34)',
+      });
+      await spPanel.appendChild(await safeMake('div', '⚙ HUD 빠른 설정', {
+        color: '#f0d8a3', 'font-size': '10.5px', 'font-weight': '700',
+      }));
+      const mkSetRow = async (label, valText, onClick) => {
+        const row = await safeMake('div', null, {
+          display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '6px',
+          'font-size': '10.5px', color: '#cfc0a5',
+        });
+        await row.appendChild(await safeMake('span', label));
+        const b = await safeMake('button', valText, {
+          padding: '2px 7px', 'border-radius': '5px',
+          border: '1px solid rgba(184,147,90,0.34)',
+          background: 'rgba(184,147,90,0.14)', color: '#f3e5cc',
+          'font-size': '10px', 'font-weight': '700', cursor: 'pointer',
+        });
+        await hudOn(b, 'click', onClick);
+        await row.appendChild(b);
+        return row;
+      };
+      await spPanel.appendChild(await mkSetRow('도킹 방향', prefs.dock === 'left' ? '왼쪽' : '오른쪽', async () => {
+        prefs.customPos = null;
+        prefs.dock = prefs.dock === 'left' ? 'right' : 'left';
+        await savePrefs();
+        hudBodySig = '';
+        await renderHud();
+      }));
+      await spPanel.appendChild(await mkSetRow('대상 봇', prefs.onlyTargetBot ? '지심수배 전용' : '모든 봇', async () => {
+        prefs.onlyTargetBot = !prefs.onlyTargetBot;
+        await savePrefs();
+        hudBodySig = '';
+        await updateHudVisibility();
+        await renderHud();
+      }));
+      await spPanel.appendChild(await mkSetRow('기본 위치', '초기화', async () => {
+        prefs.customPos = null;
+        prefs.top = DEFAULT_PREFS.top;
+        await savePrefs();
+        hudBodySig = '';
+        await renderHud();
+      }));
+      await spPanel.appendChild(await mkSetRow('수첩 열기', '커버 화면', async () => {
+        showHudSettings = false;
+        hudBodySig = '';
+        await renderHud();
+        await openNotebook('overview', false, true);
+      }));
+      await bodyBox.appendChild(spPanel);
+    }
 
     await card.appendChild(bodyBox);
     await wrap.appendChild(card);
@@ -1931,17 +2004,51 @@
         position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
       }
       .dn-edge-nav {
-        position: absolute; top: 50%; transform: translateY(-50%); z-index: 25;
-        width: 28px; height: 118px; border: none; border-radius: 8px;
-        background: rgba(20, 14, 11, 0.28); color: rgba(247, 232, 200, 0.85);
-        font-size: 24px; font-weight: 800; line-height: 1; cursor: pointer;
-        display: flex; align-items: center; justify-content: center;
-        transition: background 0.14s, color 0.14s, width 0.14s;
+        position: absolute; top: 8px; bottom: 8px; z-index: 25;
+        width: 34px; border: none; border-radius: 0;
+        background: transparent; color: transparent;
+        font-size: 0; line-height: 0; cursor: pointer;
+        padding: 0; outline: none;
       }
-      .dn-edge-nav.left { left: 4px; }
-      .dn-edge-nav.right { right: 4px; }
-      .dn-edge-nav:hover { background: rgba(127, 41, 41, 0.78); color: #fff6e6; width: 32px; }
-      .dn-edge-nav:disabled { opacity: 0.16; cursor: default; }
+      .dn-edge-nav.left { left: 0; }
+      .dn-edge-nav.right { right: 0; }
+      .dn-edge-nav:hover { background: transparent; }
+      .dn-edge-nav:disabled { cursor: default; pointer-events: none; }
+      .dn-cover-stage {
+        grid-column: 1 / -1;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        height: 100%; width: 100%; gap: 14px; padding: 20px;
+      }
+      .dn-cover-btn {
+        position: relative;
+        width: 290px; height: 478px; max-height: 70vh;
+        border: none; padding: 0; background: transparent;
+        background-image: url("${COVER_DATA_URL}");
+        background-size: contain; background-repeat: no-repeat; background-position: center;
+        filter: drop-shadow(0 26px 46px rgba(0,0,0,0.78));
+        cursor: pointer;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        transition: transform 0.18s ease, filter 0.18s ease;
+      }
+      .dn-cover-btn:hover {
+        transform: translateY(-4px) scale(1.018);
+        filter: drop-shadow(0 30px 52px rgba(0,0,0,0.88));
+      }
+      .dn-cover-plate {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        pointer-events: none;
+        text-shadow: 0 2px 8px rgba(0,0,0,0.95);
+        letter-spacing: 0.12em;
+        margin-top: -72px;
+        gap: 4px;
+      }
+      .dn-cover-hint {
+        font-size: 12px; font-weight: 600; color: rgba(240, 216, 163, 0.88);
+        letter-spacing: 0.04em;
+        background: rgba(16, 12, 10, 0.56);
+        border: 1px solid rgba(212, 175, 112, 0.34);
+        padding: 5px 14px; border-radius: 999px;
+      }
       .dn-snap-strip {
         display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
       }
@@ -2076,13 +2183,14 @@
             <button class="dn-act" id="dn-btn-refresh" title="새로고침">↻</button>
             <button class="dn-act" id="dn-btn-backup">백업</button>
             <button class="dn-act" id="dn-btn-restore">복원</button>
+            <button class="dn-act" id="dn-btn-min" title="최소화 (보던 페이지 유지)">—</button>
             <button class="dn-act close" id="dn-btn-close">닫기 ✕</button>
           </div>
         </div>
         <div class="dn-book-wrap">
-          <button class="dn-edge-nav left" id="dn-edge-prev" title="이전 페이지">‹</button>
+          <button class="dn-edge-nav left" id="dn-edge-prev" aria-label="이전 페이지" title="이전 페이지"></button>
           <div class="dn-book" id="dn-book"></div>
-          <button class="dn-edge-nav right" id="dn-edge-next" title="다음 페이지">›</button>
+          <button class="dn-edge-nav right" id="dn-edge-next" aria-label="다음 페이지" title="다음 페이지"></button>
         </div>
         <div class="dn-foot" id="dn-foot"></div>
       </div>
@@ -2096,6 +2204,7 @@
     });
     const lb = document.getElementById('dn-lightbox');
     lb.addEventListener('click', () => { lightboxUrl = ''; lb.classList.remove('show'); });
+    document.getElementById('dn-btn-min').addEventListener('click', minimizeNotebook);
     document.getElementById('dn-btn-close').addEventListener('click', closeNotebook);
     document.getElementById('dn-btn-backup').addEventListener('click', downloadBackup);
     document.getElementById('dn-btn-restore').addEventListener('click', triggerRestore);
@@ -2224,7 +2333,8 @@
         const nextKey = btn.getAttribute('data-sp') || 'overview';
         const curIdx = SECTION_SPREADS.findIndex((s) => s.key === activeSpread);
         const nxtIdx = SECTION_SPREADS.findIndex((s) => s.key === nextKey);
-        lastFlipDir = detailCharName ? 'open' : (nxtIdx >= curIdx ? 'next' : 'prev');
+        lastFlipDir = (coverScreen || detailCharName) ? 'open' : (nxtIdx >= curIdx ? 'next' : 'prev');
+        coverScreen = false;
         detailCharName = null;
         activeSpread = nextKey;
         editingChar = null;
@@ -2684,6 +2794,44 @@
     const book = document.getElementById('dn-book');
     if (!book) return;
 
+    const edgePrev = document.getElementById('dn-edge-prev');
+    const edgeNext = document.getElementById('dn-edge-next');
+    if (edgePrev) edgePrev.disabled = coverScreen;
+    if (edgeNext) edgeNext.disabled = coverScreen;
+
+    if (coverScreen) {
+      book.innerHTML = `
+        <div class="dn-cover-stage">
+          <button class="dn-cover-btn" id="dn-open-cover-btn" title="클릭하여 수사 수첩 펼치기">
+            <div class="dn-cover-plate">
+              <span style="color:#dfc084;font-size:15px;font-weight:600;opacity:0.92;">신도연의</span>
+              <span style="color:#f0d8a3;font-size:26px;font-weight:800;line-height:1.2;">수사 수첩</span>
+              <span style="color:#b8965d;font-size:11px;font-weight:700;margin-top:6px;letter-spacing:0.24em;">CASE FILE</span>
+            </div>
+          </button>
+          <div class="dn-cover-hint">표지를 클릭하면 수첩이 펼쳐집니다</div>
+        </div>
+      `;
+      const foot = document.getElementById('dn-foot');
+      if (foot) {
+        foot.innerHTML = `
+          <div class="dn-fmid">CLOSED COVER · 표지를 눌러 펼치기</div>
+          <button class="dn-fbtn next" id="dn-cover-open-foot">수첩 펼치기 ▶</button>
+        `;
+        document.getElementById('dn-cover-open-foot').addEventListener('click', () => {
+          coverScreen = false;
+          lastFlipDir = 'open';
+          renderModalContent();
+        });
+      }
+      document.getElementById('dn-open-cover-btn').addEventListener('click', () => {
+        coverScreen = false;
+        lastFlipDir = 'open';
+        renderModalContent();
+      });
+      return;
+    }
+
     if (detailCharName) {
       await renderDetailSpread(book, detailCharName);
       return;
@@ -3038,23 +3186,54 @@
 
   async function openCharDossier(name) {
     detailCharName = name;
+    coverScreen = false;
+    hasMinimizedState = false;
     editingChar = null;
     editingGlobal = false;
     activeSpread = findSpreadForChar(name);
-    await openNotebook(activeSpread, true);
+    await openNotebook(activeSpread, true, false);
   }
 
-  async function openNotebook(spread = null, keepDetail = false) {
-    if (!keepDetail) detailCharName = null;
-    if (spread) activeSpread = spread;
+  async function openNotebook(spread = null, keepDetail = false, forceCover = null) {
+    if (forceCover === true) {
+      coverScreen = true;
+      if (!keepDetail) detailCharName = null;
+      if (spread) activeSpread = spread;
+    } else if (forceCover === false) {
+      coverScreen = false;
+      if (!keepDetail) detailCharName = null;
+      if (spread) activeSpread = spread;
+    } else if (hasMinimizedState) {
+      // 최소화 상태에서 다시 열면 보던 탭/인물 그대로 이어보기
+      coverScreen = false;
+      hasMinimizedState = false;
+    } else {
+      // 처음 열거나 닫기(✕) 후 다시 열면 가죽 수첩 커버 먼저 표시
+      if (!keepDetail) detailCharName = null;
+      if (spread) activeSpread = spread;
+      coverScreen = !keepDetail;
+    }
     visible = true;
     await syncData(true);
     try { await Risuai.showContainer('fullscreen'); } catch (e) { console.warn('[JishimHUD] showContainer', e); }
     await renderModalContent();
   }
 
+  async function minimizeNotebook() {
+    hasMinimizedState = !coverScreen;
+    visible = false;
+    editingChar = null;
+    editingGlobal = false;
+    pinPopoverPhoto = null;
+    const oldPop = document.getElementById('dn-pin-pop-bg');
+    if (oldPop) oldPop.remove();
+    try { await Risuai.hideContainer(); } catch (e) { console.warn('[JishimHUD] hideContainer', e); }
+  }
+
   async function closeNotebook() {
     visible = false;
+    hasMinimizedState = false;
+    coverScreen = true;
     editingChar = null;
     editingGlobal = false;
     pinPopoverPhoto = null;
