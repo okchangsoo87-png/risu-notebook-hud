@@ -1,6 +1,6 @@
 //@name jishim_doyeon_notebook
 //@api 3.0
-//@version 1.6.1
+//@version 1.6.2
 //@display-name 지심수배 수사 수첩 · 사이드 HUD
 //@update-url https://raw.githubusercontent.com/okchangsoo87-png/risu-notebook-hud/main/jishim-doyeon-notebook.js
 
@@ -355,12 +355,12 @@
   const SECTION_SPREADS = [
     { key: 'overview', label: '개요', kind: 'overview' },
     { key: 'roster', label: '인물', kind: 'roster' },
-    { key: 'archive', label: '이전 기록', kind: 'archive' },
     { key: 'photos', label: '현장 사진', kind: 'photos' },
+    { key: 'archive', label: '이전 기록', kind: 'archive' },
   ];
 
   const ROSTER_NAMES = new Set(ROSTER.map((r) => r.name));
-  const PLUGIN_VERSION = 'v1.6.1';
+  const PLUGIN_VERSION = 'v1.6.2';
   const DEFAULT_PREFS = {
     dock: 'right',        // 'right' | 'left'
     collapsed: true,
@@ -371,6 +371,7 @@
     density: 'normal',    // 'normal' | 'compact'
     photosPerPage: 8,     // 8 | 12
     hidePinnedPhotos: false,
+    customTitle: '',      // 비어 있으면 '신도연의 수사 수첩'
     top: 210,
     customPos: null,
     onlyTargetBot: true,
@@ -1260,7 +1261,7 @@
     const wrap = await safeMake('div', null, Object.assign({
       position: 'fixed',
       'z-index': '960',
-      width: '154px',
+      width: '78px',
       'box-sizing': 'border-box',
       'font-family': '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif',
       color: '#ece2d0',
@@ -1270,8 +1271,8 @@
 
     const coverBtn = await safeMake('button', null, {
       position: 'relative',
-      width: '154px',
-      height: '254px',
+      width: '78px',
+      height: '128px',
       padding: '0',
       border: 'none',
       background: 'transparent',
@@ -1279,7 +1280,7 @@
       'background-size': 'contain',
       'background-repeat': 'no-repeat',
       'background-position': 'center',
-      filter: 'drop-shadow(0 16px 26px rgba(0,0,0,0.68))',
+      filter: 'drop-shadow(0 10px 18px rgba(0,0,0,0.68))',
       cursor: 'pointer',
       display: 'flex',
       'flex-direction': 'column',
@@ -1287,26 +1288,43 @@
       'justify-content': 'center',
       'touch-action': 'none',
     });
-    try { await coverBtn.setAttribute('title', '신도연의 수사 수첩 (클릭: 바로 열기 · 드래그: 이동)'); } catch { /* ignore */ }
+    const bookTitle = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+    try { await coverBtn.setAttribute('title', bookTitle + ' (클릭: 열기 · 드래그: 이동 · 빨간 책갈피: 사이드 탭)'); } catch { /* ignore */ }
 
     const titlePlate = await safeMake('div', null, {
       display: 'flex', 'flex-direction': 'column', 'align-items': 'center', 'justify-content': 'center',
       'pointer-events': 'none',
-      'text-shadow': '0 2px 5px rgba(0,0,0,0.95)',
-      'letter-spacing': '0.09em',
-      'margin-top': '-40px',
-      gap: '2px',
+      'text-shadow': '0 1px 4px rgba(0,0,0,0.95)',
+      'letter-spacing': '0.11em',
+      'margin-top': '-18px',
     });
-    await titlePlate.appendChild(await safeMake('span', '신도연의', {
-      color: '#dfc084', 'font-size': '10px', 'font-weight': '600', opacity: '0.92',
-    }));
-    await titlePlate.appendChild(await safeMake('span', '수사 수첩', {
-      color: '#f0d8a3', 'font-size': '15px', 'font-weight': '800', 'line-height': '1.2',
-    }));
     await titlePlate.appendChild(await safeMake('span', 'CASE FILE', {
-      color: '#b8965d', 'font-size': '8.5px', 'font-weight': '700', 'margin-top': '3px', 'letter-spacing': '0.18em',
+      color: '#f0d8a3', 'font-size': '8px', 'font-weight': '800', 'line-height': '1.1',
     }));
     await coverBtn.appendChild(titlePlate);
+
+    // 아래 빨간 책갈피 투명 클릭 영역: 누르면 리스헬퍼형 사이드 미니 탭으로 접기!
+    const ribbonHit = await safeMake('button', null, {
+      position: 'absolute',
+      bottom: '0',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      width: '26px',
+      height: '30px',
+      padding: '0',
+      border: 'none',
+      background: 'transparent',
+      cursor: 'pointer',
+      'z-index': '3',
+    });
+    try { await ribbonHit.setAttribute('title', '책갈피: 사이드 미니 탭으로 접기'); } catch { /* ignore */ }
+    await hudOn(ribbonHit, 'click', async (e) => {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      if (Date.now() - lastDragAt < 260) return;
+      isEdgeMinimized = true;
+      hudBodySig = '';
+      await renderHud();
+    });
 
     await hudOn(coverBtn, 'click', async () => {
       if (Date.now() - lastDragAt < 260) return;
@@ -1315,6 +1333,7 @@
     });
 
     await wrap.appendChild(coverBtn);
+    await wrap.appendChild(ribbonHit);
     await body.appendChild(wrap);
     hudEl = wrap;
     wireHudDrag(wrap, coverBtn, body);
@@ -1363,9 +1382,12 @@
         display: flex; align-items: center; gap: 6px; flex: none;
       }
       .dn-brand-dot {
-        width: 8px; height: 8px; border-radius: 50%;
+        width: 10px; height: 10px; border-radius: 50%; flex: none;
         background: #c93d3d; box-shadow: 0 0 8px rgba(201,61,61,0.85);
+        cursor: pointer; border: none; padding: 0;
+        transition: transform 0.14s ease, box-shadow 0.14s ease;
       }
+      .dn-brand-dot:hover { transform: scale(1.22); box-shadow: 0 0 12px rgba(255,112,112,0.95); }
       .dn-tabs {
         display: flex; gap: 3px; flex-wrap: nowrap; flex: 1;
         overflow-x: auto; scrollbar-width: none;
@@ -1621,10 +1643,17 @@
         transform-origin: right center;
         animation: dnTurnPrev 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
       }
+      @keyframes dnUnfoldBook {
+        0% { opacity: 0; transform: scaleX(0.91) scaleY(0.96) translateY(8px); }
+        60% { opacity: 1; transform: scaleX(1.008) scaleY(1) translateY(0); }
+        100% { opacity: 1; transform: scaleX(1) scaleY(1) translateY(0); }
+      }
       .dn-book.flip-open .dn-page {
         transform-origin: center center;
-        animation: dnTurnOpen 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation: dnUnfoldBook 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
       }
+      .dn-book.flip-open .dn-page:first-child { transform-origin: right center; }
+      .dn-book.flip-open .dn-page:last-child { transform-origin: left center; }
 
       /* Photo Album (A) & Pinned Snapshots (B) + Lightbox */
       .dn-pgrid {
@@ -2049,7 +2078,7 @@
     root.innerHTML = `
       <div class="dn-shell" role="dialog" aria-label="신도연의 수사 수첩">
         <div class="dn-topbar">
-          <div class="dn-brand"><span class="dn-brand-dot"></span>신도연의 수사 수첩</div>
+          <div class="dn-brand"><button type="button" class="dn-brand-dot" id="dn-brand-dot" title="클릭하여 수첩 이름 변경"></button><span id="dn-brand-title">신도연의 수사 수첩</span></div>
           <div class="dn-tabs" id="dn-tabs"></div>
           <div class="dn-gsearch-wrap">
             <input type="text" class="dn-gsearch" id="dn-global-search" placeholder="인물 검색 (초성)" autocomplete="off" />
@@ -2090,6 +2119,7 @@
                 <option value="off">끄기</option>
               </select>
             </div>
+            <div style="font-size:9.8px;color:#b8a586;line-height:1.35;">※ 끄기: AI 자동 요약·기록 누적만 중단 (검색·앨범·편집·백업은 정상 작동)</div>
           </div>
           <div class="dn-set-sec">
             <div class="dn-set-sec-title">화면 · 도킹 설정</div>
@@ -2163,6 +2193,22 @@
     });
     const lb = document.getElementById('dn-lightbox');
     lb.addEventListener('click', () => { lightboxUrl = ''; lb.classList.remove('show'); });
+    const syncBrandTitle = () => {
+      const el = document.getElementById('dn-brand-title');
+      if (el) el.textContent = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+    };
+    syncBrandTitle();
+    document.getElementById('dn-brand-dot').addEventListener('click', async () => {
+      const cur = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+      const next = prompt('새 수첩 제목을 입력하세요 (비우면 기본값으로 복귀):', cur);
+      if (next === null) return;
+      prefs.customTitle = next.trim();
+      await savePrefs();
+      syncBrandTitle();
+      hudBodySig = '';
+      await renderHud();
+      toast('수첩 제목을 변경했어요.', 'ok');
+    });
     const setBg = document.getElementById('dn-settings-bg');
     const applyDensityClass = () => {
       root.classList.toggle('dn-compact', prefs.density === 'compact');
@@ -2928,7 +2974,7 @@
         <div class="dn-page">
           <div class="dn-page-top"><span>CASE FILE · 현장 개요</span><span>${esc(sceneInfo.date || '—')}</span></div>
           <div class="dn-banner">
-            <img data-asset="bg_noir_city.1" alt="도시 전경" style="display:none;" />
+            ${assetImgHtml('bg_noir_city.1', '도시 전경', '')}
             <div class="dn-banner-cap">Dead or Alove : 지심수배 · 현장 브리핑</div>
           </div>
           <div class="dn-note">
@@ -3339,11 +3385,16 @@
       if (!keepDetail) detailCharName = null;
       if (spread) activeSpread = spread;
     }
-    visible = true;
+    lastFlipDir = 'open';
+    const prevHash = lastMsgHash;
+    // syncData가 renderModalContent()를 중복 호출하지 않도록 visible을 나중에 켬
+    visible = false;
     hudBodySig = '';
     await syncData(true);
-    try { await Risuai.showContainer('fullscreen'); } catch (e) { console.warn('[JishimHUD] showContainer', e); }
+    visible = true;
     await renderModalContent();
+    try { await Risuai.showContainer('fullscreen'); } catch (e) { console.warn('[JishimHUD] showContainer', e); }
+    if (!lastMsgHash) lastMsgHash = prevHash;
   }
 
   async function minimizeNotebook() {
@@ -3355,6 +3406,22 @@
     pinPopoverPhoto = null;
     const oldPop = document.getElementById('dn-pin-pop-bg');
     if (oldPop) oldPop.remove();
+    const syncBrandTitle = () => {
+      const el = document.getElementById('dn-brand-title');
+      if (el) el.textContent = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+    };
+    syncBrandTitle();
+    document.getElementById('dn-brand-dot').addEventListener('click', async () => {
+      const cur = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+      const next = prompt('새 수첩 제목을 입력하세요 (비우면 기본값으로 복귀):', cur);
+      if (next === null) return;
+      prefs.customTitle = next.trim();
+      await savePrefs();
+      syncBrandTitle();
+      hudBodySig = '';
+      await renderHud();
+      toast('수첩 제목을 변경했어요.', 'ok');
+    });
     const setBg = document.getElementById('dn-settings-bg');
     if (setBg) setBg.classList.remove('show');
     try { await Risuai.hideContainer(); } catch (e) { console.warn('[JishimHUD] hideContainer', e); }
@@ -3373,6 +3440,22 @@
     pinPopoverPhoto = null;
     const oldPop = document.getElementById('dn-pin-pop-bg');
     if (oldPop) oldPop.remove();
+    const syncBrandTitle = () => {
+      const el = document.getElementById('dn-brand-title');
+      if (el) el.textContent = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+    };
+    syncBrandTitle();
+    document.getElementById('dn-brand-dot').addEventListener('click', async () => {
+      const cur = (prefs.customTitle && prefs.customTitle.trim()) || '신도연의 수사 수첩';
+      const next = prompt('새 수첩 제목을 입력하세요 (비우면 기본값으로 복귀):', cur);
+      if (next === null) return;
+      prefs.customTitle = next.trim();
+      await savePrefs();
+      syncBrandTitle();
+      hudBodySig = '';
+      await renderHud();
+      toast('수첩 제목을 변경했어요.', 'ok');
+    });
     const setBg = document.getElementById('dn-settings-bg');
     if (setBg) setBg.classList.remove('show');
     try { await Risuai.hideContainer(); } catch (e) { console.warn('[JishimHUD] hideContainer', e); }
